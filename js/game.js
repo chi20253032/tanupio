@@ -1,0 +1,853 @@
+// ゲーム本体：シミュレーションと描画
+import { W, H, setWorld, ENEMIES, UPGRADES, STAGES, HIDDEN_BOSS, PLAYER_COLORS } from './data.js';
+import { sfx } from './audio.js';
+import { aiControl } from './ai.js';
+
+const rand = (a, b) => a + Math.random() * (b - a);
+const pick = arr => arr[Math.floor(Math.random() * arr.length)];
+const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
+const d2 = (a, b) => (a.x - b.x) ** 2 + (a.y - b.y) ** 2;
+
+export const MODE_NAMES = {
+  survival: 'SURVIVAL', story: 'STORY', demo: 'AI DEMO', 'ai-coop': 'AI CO-OP',
+  'ai-versus': 'AI VERSUS', 'online-coop': 'ONLINE CO-OP', 'online-duel': 'ONLINE DUEL',
+};
+const DUEL_MODES = new Set(['ai-versus', 'online-duel']);
+const ROUNDS_TO_WIN = 3;
+
+let uid = 1;
+
+function makePlayer({ id, name, ctrl, color, x, y }) {
+  return {
+    id, name, ctrl, color, x, y, vx: 0, vy: 0, r: 16, angle: 0,
+    hp: 100, maxHp: 100, alive: true, inv: 0, fireCd: 0, dashCd: 0, dashT: 0, novaCd: 0,
+    level: 1, xp: 0, xpNext: 5, ups: {},
+    st: { dmg: 10, rate: 6, multi: 1, pierce: 0, speed: 260, regen: 0, magnet: 90, dashCd: 1.6, crit: 0.05,
+          bspeed: 720, bsize: 1, novaCd: 9, novaDmg: 60, auto: false },
+    // リモート補間用
+    tx: x, ty: y,
+  };
+}
+
+export class Game {
+  constructor(canvas, hooks = {}) {
+    this.canvas = canvas;
+    this.ctx = canvas.getContext('2d');
+    this.hooks = hooks;
+    this.input = { mx: 0, my: 0, ax: W / 2, ay: H / 2, firing: false, dash: false, nova: false, aimStick: false };
+    this.running = false;
+    this.paused = false;
+    this.shake = 0;
+    this.stars = Array.from({ length: 90 }, () => ({ x: Math.random() * W, y: Math.random() * H, s: Math.random() * 1.6 + 0.3 }));
+    this.reset();
+  }
+
+  reset() {
+    this.players = []; this.enemies = []; this.bullets = []; this.ebullets = [];
+    this.gems = []; this.parts = []; this.texts = []; this.rings = [];
+    this.score = 0; this.kills = 0; this.time = 0; this.wave = 0;
+    this.spawnLeft = 0; this.spawnTimer = 0; this.waveDelay = 0;
+    this.stageKills = 0; this.bossSpawned = false; this.boss = null; this.hiddenBossDone = false;
+    this.pendingLevels = 0; this.over = false; this.result = null;
+    this.duel = null; this.net = null; this.isHost = true; this.xpPool = 0; this.xpSeen = 0;
+    this.netTimer = 0; this.snapTimer = 0;
+  }
+
+  // ---------- 開始 ----------
+  start(mode, opts = {}) {
+    this.reset();
+    this.gen = (this.gen || 0) + 1;
+    this.mode = mode;
+    this.stageIndex = opts.stage || 0;
+    this.stage = mode === 'story' ? STAGES[this.stageIndex] : null;
+    this.net = opts.net || null;
+    this.isHost = opts.isHost !== false;
+    this.selfId = opts.selfId || 'local';
+    // オンラインは全員同じ横長アリーナ。オフラインは縦画面なら縦長に
+    const portrait = this.canvas.clientHeight > this.canvas.clientWidth * 1.15;
+    if (portrait && !mode.startsWith('online')) setWorld(1000, 1600); else setWorld(1600, 1000);
+    this.stars = Array.from({ length: 90 }, () => ({ x: Math.random() * W, y: Math.random() * H, s: Math.random() * 1.6 + 0.3 }));
+    this.resize();
+
+    if (mode === 'online-coop' || mode === 'online-duel') {
+      const roster = opts.roster;
+      roster.forEach((r, i) => {
+        const p = makePlayer({ id: r.id, name: r.name, ctrl: r.id === this.selfId ? 'local' : 'remote', color: PLAYER_COLORS[i % 10], x: 0, y: 0 });
+        this.players.push(p);
+      });
+    } else if (mode === 'demo') {
+      this.players.push(makePlayer({ id: 'ai1', name: 'NEON-AI', ctrl: 'ai', color: PLAYER_COLORS[0], x: 0, y: 0 }));
+    } else {
+      this.players.push(makePlayer({ id: 'local', name: 'YOU', ctrl: 'local', color: PLAYER_COLORS[0], x: 0, y: 0 }));
+      if (mode === 'ai-coop') this.players.push(makePlayer({ id: 'ai1', name: 'PARTNER AI', ctrl: 'ai', color: PLAYER_COLORS[2], x: 0, y: 0 }));
+      if (mode === 'ai-versus') this.players.push(makePlayer({ id: 'ai1', name: 'RIVAL AI', ctrl: 'ai', color: PLAYER_COLORS[3], x: 0, y: 0 }));
+    }
+    this.placePlayers();
+    if (DUEL_MODES.has(mode)) {
+      this.duel = { scores: Object.fromEntries(this.players.map(p => [p.id, 0])), pause: 1.2, round: 1 };
+      this.banner('ROUND 1');
+    } else if (mode === 'story') {
+      this.banner(`STAGE ${this.stageIndex + 1}: ${this.stage.name}`);
+    } else {
+      this.nextWave();
+    }
+    this.local = this.players.find(p => p.ctrl === 'local') || null;
+    this.running = true;
+    this.paused = false;
+  }
+
+  placePlayers() {
+    const n = this.players.length;
+    this.players.forEach((p, i) => {
+      if (DUEL_MODES.has(this.mode)) {
+        if (W >= H) { p.x = i === 0 ? W * 0.2 : W * 0.8; p.y = H / 2; p.angle = i === 0 ? 0 : Math.PI; }
+        else { p.x = W / 2; p.y = i === 0 ? H * 0.8 : H * 0.2; p.angle = i === 0 ? -Math.PI / 2 : Math.PI / 2; }
+      }
+      else { const a = (i / n) * Math.PI * 2; p.x = W / 2 + (n > 1 ? Math.cos(a) * 70 : 0); p.y = H / 2 + (n > 1 ? Math.sin(a) * 70 : 0); }
+      p.tx = p.x; p.ty = p.y; p.vx = p.vy = 0;
+    });
+  }
+
+  banner(text) { this.hooks.onBanner?.(text); }
+
+  get isGuest() { return this.mode === 'online-coop' && !this.isHost; }
+  get hasEnemies() { return !DUEL_MODES.has(this.mode); }
+
+  // ---------- ウェーブ / ステージ ----------
+  nextWave() {
+    this.wave++;
+    const w = this.wave;
+    this.spawnLeft = 6 + Math.floor(w * 3.5);
+    this.spawnTimer = 0.5;
+    this.banner(`WAVE ${w}`);
+    for (const p of this.players) if (!p.alive && p.ctrl !== 'remote') this.revive(p);
+    if (w % 5 === 0) {
+      const tier = w / 5;
+      const names = ['OVERSEER', 'PRISM TITAN', 'STORM ENGINE', 'NEON HYDRA', 'ECLIPSE'];
+      this.spawnBoss({ name: names[(tier - 1) % names.length] + (tier > 5 ? ` MK${tier}` : ''), hp: 1000 * tier ** 1.25, color: pick(['#ff4d6d', '#4cc9f0', '#ffb703', '#f72585']),
+        pat: ['ring', 'spread', 'spiral', 'charge', 'snipe', 'summon'].slice(0, 2 + Math.min(4, tier)) });
+    }
+  }
+
+  difficulty() {
+    if (this.stage) return { hp: this.stage.hpMul, sp: this.stage.spMul };
+    const w = Math.max(1, this.wave);
+    const party = this.mode === 'online-coop' ? 1 + (this.players.length - 1) * 0.35 : this.mode === 'ai-coop' ? 1.3 : 1;
+    return { hp: (1 + (w - 1) * 0.16) * party, sp: 1 + Math.min(0.8, (w - 1) * 0.03) };
+  }
+
+  enemyMix() {
+    if (this.stage) return this.stage.mix;
+    const w = this.wave, mix = ['chaser', 'chaser'];
+    if (w >= 2) mix.push('runner');
+    if (w >= 3) mix.push('splitter');
+    if (w >= 4) mix.push('sniper');
+    if (w >= 6) mix.push('tank');
+    return mix;
+  }
+
+  edgePoint() {
+    const side = Math.floor(Math.random() * 4), m = 30;
+    if (side === 0) return { x: rand(0, W), y: -m };
+    if (side === 1) return { x: W + m, y: rand(0, H) };
+    if (side === 2) return { x: rand(0, W), y: H + m };
+    return { x: -m, y: rand(0, H) };
+  }
+
+  spawnEnemy(type, x, y) {
+    const def = ENEMIES[type];
+    const dif = this.difficulty();
+    if (x === undefined) ({ x, y } = this.edgePoint());
+    const e = { id: uid++, type, x, y, r: def.r, hp: def.hp * dif.hp, maxHp: def.hp * dif.hp, sp: def.sp * dif.sp * rand(0.9, 1.1),
+      dmg: def.dmg, color: def.color, xp: def.xp, score: def.score, cd: rand(1, 2.5), t: Math.random() * 10, flash: 0, tx: x, ty: y };
+    this.enemies.push(e);
+    return e;
+  }
+
+  spawnBoss(def, type = 'boss') {
+    const hpMul = this.mode === 'online-coop' ? 1 + (this.players.length - 1) * 0.5 : this.mode === 'ai-coop' ? 1.4 : 1;
+    const hp = Math.round(def.hp * hpMul);
+    const e = { id: uid++, type, boss: true, name: def.name, x: W / 2, y: -60, r: 46, hp, maxHp: hp, sp: 70, dmg: 25,
+      color: def.color, xp: 30, score: 1000, cd: 2, t: 0, pat: def.pat, patI: 0, flash: 0, spiral: 0, charge: 0, cvx: 0, cvy: 0, tx: W / 2, ty: -60 };
+    this.enemies.push(e);
+    this.boss = e;
+    this.banner(`⚠ ${def.name}`);
+    sfx('boss');
+    this.shake = 14;
+    return e;
+  }
+
+  // サバイバル25体撃破後、低確率で隠しボス
+  trySpawnHidden(force = false) {
+    if (this.mode !== 'survival' || this.hiddenBossDone || this.boss || this.kills < 25) return false;
+    if (!force && Math.random() > 0.004) return false;
+    this.hiddenBossDone = true;
+    this.spawnBoss(HIDDEN_BOSS, 'null-omega');
+    return true;
+  }
+
+  updateSpawning(dt) {
+    if (this.isGuest || !this.hasEnemies) return;
+    if (this.mode === 'story') {
+      if (!this.bossSpawned) {
+        this.spawnTimer -= dt;
+        const cap = 10 + this.stageIndex * 3;
+        if (this.spawnTimer <= 0 && this.enemies.length < cap) {
+          this.spawnTimer = Math.max(0.25, 1.1 - this.stageIndex * 0.1);
+          this.spawnEnemy(pick(this.enemyMix()));
+        }
+        if (this.stageKills >= this.stage.kills) { this.bossSpawned = true; this.spawnBoss(this.stage.boss); for (const p of this.players) if (!p.alive) this.revive(p); }
+      } else if (this.boss) {
+        this.spawnTimer -= dt;
+        if (this.spawnTimer <= 0 && this.enemies.length < 6) { this.spawnTimer = 3; this.spawnEnemy(pick(this.enemyMix())); }
+      }
+      return;
+    }
+    if (this.waveDelay > 0) { this.waveDelay -= dt; if (this.waveDelay <= 0) this.nextWave(); return; }
+    if (this.spawnLeft > 0) {
+      this.spawnTimer -= dt;
+      if (this.spawnTimer <= 0) {
+        this.spawnTimer = Math.max(0.18, 0.9 - this.wave * 0.04);
+        this.spawnLeft--;
+        this.spawnEnemy(pick(this.enemyMix()));
+        this.trySpawnHidden();
+      }
+    } else if (this.enemies.length === 0) {
+      this.waveDelay = 2;
+    }
+  }
+
+  // ---------- 更新 ----------
+  update(dt) {
+    if (!this.running || this.paused) return;
+    dt = Math.min(dt, 0.05);
+    this.time += dt;
+    if (this.duel && this.duel.pause > 0) {
+      this.duel.pause -= dt;
+      this.updateEffects(dt);
+      return;
+    }
+    this.updateSpawning(dt);
+    for (const p of this.players) this.updatePlayer(p, dt);
+    this.updateEnemies(dt);
+    this.updateBullets(dt);
+    this.updateGems(dt);
+    this.updateEffects(dt);
+    this.updateNet(dt);
+    this.checkEnd();
+    this.hooks.onHud?.(this.hud());
+  }
+
+  revive(p) { p.alive = true; p.hp = Math.ceil(p.maxHp * 0.5); p.inv = 2; }
+
+  updatePlayer(p, dt) {
+    if (p.ctrl === 'remote') {
+      p.x += (p.tx - p.x) * Math.min(1, dt * 15);
+      p.y += (p.ty - p.y) * Math.min(1, dt * 15);
+      return;
+    }
+    if (!p.alive) return;
+    let mx = 0, my = 0, ax = p.x + Math.cos(p.angle), ay = p.y + Math.sin(p.angle), fire = false, dash = false, nova = false;
+    if (p.ctrl === 'local') {
+      const i = this.input;
+      mx = i.mx; my = i.my; fire = i.firing; dash = i.dash; nova = i.nova;
+      i.dash = false; i.nova = false;
+      ax = i.ax; ay = i.ay;
+      if (p.st.auto) {
+        const t = this.threatTarget(p);
+        if (t) { ax = t.x; ay = t.y; fire = true; }
+      }
+    } else {
+      const c = aiControl(this, p, dt);
+      mx = c.mx; my = c.my; ax = c.ax; ay = c.ay; fire = c.fire; dash = c.dash; nova = c.nova;
+    }
+    const len = Math.hypot(mx, my);
+    if (len > 1) { mx /= len; my /= len; }
+    p.angle = Math.atan2(ay - p.y, ax - p.x);
+
+    p.dashCd -= dt; p.novaCd -= dt; p.inv -= dt; p.fireCd -= dt;
+    if (dash && p.dashCd <= 0 && (mx || my)) {
+      p.dashT = 0.16; p.dashCd = p.st.dashCd; p.inv = Math.max(p.inv, 0.25);
+      p.dvx = (mx || Math.cos(p.angle)) * 900; p.dvy = (my || Math.sin(p.angle)) * 900;
+      if (p.ctrl === 'local') sfx('dash');
+      this.burst(p.x, p.y, p.color, 10, 160);
+    }
+    if (p.dashT > 0) { p.dashT -= dt; p.vx = p.dvx; p.vy = p.dvy; }
+    else {
+      const acc = Math.min(1, dt * 14);
+      p.vx += (mx * p.st.speed - p.vx) * acc;
+      p.vy += (my * p.st.speed - p.vy) * acc;
+    }
+    p.x = clamp(p.x + p.vx * dt, p.r, W - p.r);
+    p.y = clamp(p.y + p.vy * dt, p.r, H - p.r);
+    if (p.st.regen) p.hp = Math.min(p.maxHp, p.hp + p.st.regen * dt);
+
+    if (fire && p.fireCd <= 0) this.fire(p);
+    if (nova && p.novaCd <= 0) this.nova(p);
+  }
+
+  threatTarget(p) {
+    let best = null, bs = Infinity;
+    const foes = this.hasEnemies ? this.enemies : this.players.filter(o => o !== p && o.alive);
+    for (const e of foes) {
+      const dd = Math.sqrt(d2(p, e));
+      if (dd > 700) continue;
+      const s = dd - (e.boss ? 120 : 0) - (e.type === 'sniper' ? 80 : 0);
+      if (s < bs) { bs = s; best = e; }
+    }
+    return best;
+  }
+
+  fire(p) {
+    p.fireCd = 1 / p.st.rate;
+    const n = p.st.multi, spread = 0.12;
+    const shots = [];
+    for (let k = 0; k < n; k++) {
+      const a = p.angle + (k - (n - 1) / 2) * spread;
+      const crit = Math.random() < p.st.crit;
+      const b = { x: p.x + Math.cos(a) * 20, y: p.y + Math.sin(a) * 20, vx: Math.cos(a) * p.st.bspeed, vy: Math.sin(a) * p.st.bspeed,
+        r: 4 * p.st.bsize, dmg: p.st.dmg * (crit ? 2.5 : 1), crit, pierce: p.st.pierce, owner: p.id, color: p.color, life: 1.4, hitIds: [] };
+      if (this.isGuest) b.visual = true;
+      this.bullets.push(b);
+      shots.push([Math.round(b.x), Math.round(b.y), Math.round(b.vx), Math.round(b.vy), +b.dmg.toFixed(1), b.pierce, +b.r.toFixed(1)]);
+    }
+    if (p.ctrl === 'local') { sfx('shoot'); this.send({ k: 'shot', id: p.id, b: shots }); }
+  }
+
+  nova(p) {
+    p.novaCd = p.st.novaCd;
+    this.rings.push({ x: p.x, y: p.y, r: 10, max: 260, color: p.color, life: 0.45 });
+    sfx('nova');
+    this.shake = Math.max(this.shake, 8);
+    this.send({ k: 'nova', id: p.id, x: Math.round(p.x), y: Math.round(p.y), d: p.st.novaDmg });
+    this.applyNova(p.id, p.x, p.y, p.st.novaDmg);
+  }
+
+  applyNova(owner, x, y, dmg) {
+    this.ebullets = this.ebullets.filter(b => (b.x - x) ** 2 + (b.y - y) ** 2 > 260 ** 2);
+    if (this.isGuest) return;
+    if (this.hasEnemies) {
+      for (const e of this.enemies) {
+        const dd = Math.hypot(e.x - x, e.y - y);
+        if (dd < 260 + e.r) {
+          this.damageEnemy(e, dmg, owner);
+          if (!e.boss && dd > 0) { e.x += (e.x - x) / dd * 60; e.y += (e.y - y) / dd * 60; }
+        }
+      }
+    }
+  }
+
+  updateEnemies(dt) {
+    if (this.isGuest) {
+      const me = this.local;
+      for (const e of this.enemies) {
+        e.x += (e.tx - e.x) * Math.min(1, dt * 12); e.y += (e.ty - e.y) * Math.min(1, dt * 12); e.flash -= dt; e.t = (e.t || 0) + dt;
+        if (me?.alive && d2(e, me) < (e.r + me.r) ** 2) this.hurtPlayer(me, e.boss ? 25 : (ENEMIES[e.type]?.dmg || 10), e.x, e.y);
+      }
+      return;
+    }
+    const alive = this.players.filter(p => p.alive);
+    for (const e of this.enemies) {
+      e.t += dt; e.flash -= dt;
+      let tgt = null, best = Infinity;
+      for (const p of alive) { const v = d2(e, p); if (v < best) { best = v; tgt = p; } }
+      if (!tgt) { tgt = { x: W / 2, y: H / 2 }; best = d2(e, tgt); }
+      const dist = Math.sqrt(best) || 1;
+      let dx = (tgt.x - e.x) / dist, dy = (tgt.y - e.y) / dist;
+      if (e.boss) { this.updateBoss(e, tgt, dt, dx, dy, dist); continue; }
+      if (e.type === 'sniper') {
+        if (dist < 320) { dx = -dx; dy = -dy; } else if (dist < 460) { const t = dx; dx = -dy * 0.6; dy = t * 0.6; }
+        e.cd -= dt;
+        if (e.cd <= 0 && dist < 900) {
+          e.cd = rand(1.8, 2.4);
+          const lead = dist / 420;
+          const a = Math.atan2(tgt.y + (tgt.vy || 0) * lead * 0.5 - e.y, tgt.x + (tgt.vx || 0) * lead * 0.5 - e.x);
+          this.enemyShot(e.x, e.y, a, 420, e.dmg);
+          sfx('eshot');
+        }
+      } else if (e.type === 'runner') {
+        const wob = Math.sin(e.t * 6) * 0.5; const t = dx; dx += -dy * wob; dy += t * wob;
+      }
+      e.x += dx * e.sp * dt; e.y += dy * e.sp * dt;
+    }
+    // 敵同士の押し合い
+    const es = this.enemies;
+    for (let i = 0; i < es.length; i++) for (let j = i + 1; j < es.length; j++) {
+      const a = es[i], b = es[j], dx = b.x - a.x, dy = b.y - a.y, rr = a.r + b.r, dd = dx * dx + dy * dy;
+      if (dd < rr * rr && dd > 0.01) {
+        const d = Math.sqrt(dd), push = (rr - d) / 2, nx = dx / d, ny = dy / d;
+        const wa = a.boss ? 0.1 : 1, wb = b.boss ? 0.1 : 1;
+        a.x -= nx * push * wa; a.y -= ny * push * wa; b.x += nx * push * wb; b.y += ny * push * wb;
+      }
+    }
+    // 接触ダメージ
+    for (const e of this.enemies) for (const p of this.players) {
+      if (p.ctrl === 'remote' || !p.alive) continue;
+      if (d2(e, p) < (e.r + p.r) ** 2) this.hurtPlayer(p, e.dmg, e.x, e.y);
+    }
+  }
+
+  updateBoss(e, tgt, dt, dx, dy, dist) {
+    if (e.y < 120 && e.charge <= 0) { e.y += 80 * dt; }
+    if (e.charge > 0) {
+      e.charge -= dt; e.x += e.cvx * dt; e.y += e.cvy * dt;
+      e.x = clamp(e.x, e.r, W - e.r); e.y = clamp(e.y, e.r, H - e.r);
+    } else {
+      const want = dist > 340 ? 1 : dist < 220 ? -1 : 0;
+      const t = dx;
+      e.x += (dx * want + -dy * 0.5) * e.sp * dt; e.y += (dy * want + t * 0.5) * e.sp * dt;
+      e.x = clamp(e.x, e.r, W - e.r); e.y = Math.min(e.y, H - e.r);
+    }
+    if (e.spiral > 0) {
+      e.spiral -= dt; e.spiralT = (e.spiralT || 0) - dt;
+      if (e.spiralT <= 0) {
+        e.spiralT = 0.07; e.spiralA = (e.spiralA || 0) + 0.38;
+        for (let k = 0; k < 3; k++) this.enemyShot(e.x, e.y, e.spiralA + k * Math.PI * 2 / 3, 230, 14);
+      }
+    }
+    const enraged = e.hp < e.maxHp * 0.4;
+    e.cd -= dt * (enraged ? 1.5 : 1);
+    if (e.cd > 0) return;
+    const pat = e.pat[e.patI++ % e.pat.length];
+    e.cd = 2.2;
+    const aim = Math.atan2(tgt.y - e.y, tgt.x - e.x);
+    if (pat === 'ring') { const n = enraged ? 28 : 20; for (let k = 0; k < n; k++) this.enemyShot(e.x, e.y, k / n * Math.PI * 2 + e.t, 210, 14); }
+    else if (pat === 'spread') { for (let k = -3; k <= 3; k++) this.enemyShot(e.x, e.y, aim + k * 0.13, 320, 14); }
+    else if (pat === 'spiral') { e.spiral = 1.6; e.cd = 2.8; }
+    else if (pat === 'charge') { e.charge = 0.75; e.cvx = Math.cos(aim) * 620; e.cvy = Math.sin(aim) * 620; }
+    else if (pat === 'snipe') { for (let k = 0; k < 3; k++) setTimeout(() => this.running && this.enemies.includes(e) && !this.isGuest && this.enemyShot(e.x, e.y, Math.atan2(tgt.y - e.y, tgt.x - e.x), 620, 18, 6), k * 160); }
+    else if (pat === 'summon') { for (let k = 0; k < 4; k++) { const a = k / 4 * Math.PI * 2; this.spawnEnemy(pick(['chaser', 'runner']), e.x + Math.cos(a) * 80, e.y + Math.sin(a) * 80); } }
+    sfx('eshot');
+  }
+
+  enemyShot(x, y, a, sp, dmg, r = 7) {
+    this.ebullets.push({ x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, r, dmg, life: 6 });
+  }
+
+  updateBullets(dt) {
+    const duel = DUEL_MODES.has(this.mode);
+    for (const b of this.bullets) {
+      b.x += b.vx * dt; b.y += b.vy * dt; b.life -= dt;
+      if (b.x < -20 || b.x > W + 20 || b.y < -20 || b.y > H + 20) b.life = 0;
+      if (b.life <= 0) continue;
+      if (duel) {
+        for (const p of this.players) {
+          if (p.id === b.owner || !p.alive || p.ctrl === 'remote') continue;
+          if (d2(b, p) < (b.r + p.r) ** 2) {
+            b.life = 0;
+            this.hurtPlayer(p, b.dmg * 0.7, b.x, b.y);
+          }
+        }
+        continue;
+      }
+      for (const e of this.enemies) {
+        if (b.hitIds.includes(e.id)) continue;
+        if (d2(b, e) < (b.r + e.r) ** 2) {
+          b.hitIds.push(e.id);
+          if (b.visual) { this.burst(b.x, b.y, b.color, 3, 80); e.flash = 0.08; }
+          else this.damageEnemy(e, b.dmg, b.owner, b.crit);
+          if (b.pierce-- <= 0) { b.life = 0; break; }
+        }
+      }
+    }
+    this.bullets = this.bullets.filter(b => b.life > 0);
+    this.enemies = this.enemies.filter(e => e.hp > 0);
+
+    for (const b of this.ebullets) {
+      b.x += b.vx * dt; b.y += b.vy * dt; b.life -= dt;
+      if (b.x < -30 || b.x > W + 30 || b.y < -30 || b.y > H + 30) b.life = 0;
+      for (const p of this.players) {
+        if (p.ctrl === 'remote' || !p.alive || b.life <= 0) continue;
+        if (d2(b, p) < (b.r + p.r - 4) ** 2) { b.life = 0; this.hurtPlayer(p, b.dmg, b.x, b.y); }
+      }
+    }
+    this.ebullets = this.ebullets.filter(b => b.life > 0);
+  }
+
+  damageEnemy(e, dmg, owner, crit) {
+    if (e.hp <= 0) return;
+    e.hp -= dmg; e.flash = 0.08;
+    if (crit || e.boss) this.texts.push({ x: e.x + rand(-10, 10), y: e.y - e.r, text: Math.round(dmg) + (crit ? '!' : ''), life: 0.6, color: crit ? '#ffe66d' : '#fff' });
+    sfx('hit');
+    if (e.hp <= 0) this.killEnemy(e, owner);
+  }
+
+  killEnemy(e, owner) {
+    this.kills++; this.stageKills++;
+    this.score += e.score;
+    this.burst(e.x, e.y, e.color, e.boss ? 60 : 16, e.boss ? 420 : 220);
+    sfx('kill');
+    if (e.type === 'splitter') for (let k = 0; k < 2; k++) this.spawnEnemy('runner', e.x + rand(-12, 12), e.y + rand(-12, 12));
+    if (this.mode === 'online-coop') this.xpPool += e.xp;
+    else {
+      const n = e.boss ? 12 : 1;
+      for (let k = 0; k < n; k++) this.gems.push({ x: e.x + rand(-20, 20) * (n > 1), y: e.y + rand(-20, 20) * (n > 1), v: e.boss ? 3 : e.xp, t: 0 });
+    }
+    if (e.boss) {
+      this.shake = 20;
+      if (this.boss === e) this.boss = null;
+      if (this.mode === 'story') { this.ebullets = []; this.finish(true); }
+      else this.score += 2000;
+    }
+  }
+
+  hurtPlayer(p, dmg, sx, sy) {
+    if (p.inv > 0 || !p.alive) return;
+    if (this.godMode && p.ctrl === 'local') return;
+    p.hp -= dmg; p.inv = 0.6;
+    this.burst(p.x, p.y, '#ff4d6d', 8, 160);
+    if (p.ctrl === 'local') { sfx('hurt'); this.shake = Math.max(this.shake, 7); this.hooks.onHurt?.(); }
+    if (p.hp <= 0) {
+      p.hp = 0; p.alive = false;
+      this.burst(p.x, p.y, p.color, 40, 300);
+      if (DUEL_MODES.has(this.mode)) this.roundLost(p);
+      if (p.ctrl === 'local') this.send({ k: 'dead', id: p.id });
+    }
+  }
+
+  // ---------- 対戦ラウンド ----------
+  roundLost(loser) {
+    const winner = this.players.find(p => p !== loser);
+    if (!winner || !this.duel || this.duel.pause > 0) return;
+    this.duel.scores[winner.id]++;
+    const ws = this.duel.scores[winner.id];
+    if (ws >= ROUNDS_TO_WIN) {
+      const won = winner.ctrl === 'local';
+      this.duel.pause = 99;
+      const gen = this.gen;
+      setTimeout(() => { if (this.gen === gen) this.finish(won); }, 900);
+      return;
+    }
+    this.duel.round++;
+    this.duel.pause = 1.6;
+    this.banner(`${winner.name} WINS ROUND · ROUND ${this.duel.round}`);
+    const gen = this.gen;
+    setTimeout(() => {
+      if (!this.running || this.gen !== gen) return;
+      for (const p of this.players) { p.hp = p.maxHp; p.alive = true; p.inv = 1; }
+      this.bullets = [];
+      this.placePlayers();
+      // ラウンド毎に双方へ同じ強化を1つ付与（対戦にも成長要素）
+      const pool = UPGRADES.filter(u => !['auto', 'magnet', 'nova', 'regen'].includes(u.id));
+      const up = pool[(this.duel.round * 5) % pool.length]; // 両クライアントで同じ強化になるよう決定的に選ぶ
+      for (const p of this.players) this.applyUpgradeTo(p, up);
+      this.banner(`ROUND ${this.duel.round} · 全員に ${up.name}`);
+    }, 1100);
+  }
+
+  // ---------- 経験値 ----------
+  updateGems(dt) {
+    for (const g of this.gems) {
+      g.t += dt;
+      let best = null, bd = Infinity;
+      for (const p of this.players) { if (!p.alive || p.ctrl === 'remote') continue; const v = d2(g, p); if (v < bd) { bd = v; best = p; } }
+      if (!best) continue;
+      const d = Math.sqrt(bd);
+      if (d < best.st.magnet) { const s = 500 * dt / Math.max(d, 1); g.x += (best.x - g.x) * Math.min(1, s * 1.2); g.y += (best.y - g.y) * Math.min(1, s * 1.2); }
+      if (d < best.r + 8) { g.dead = true; this.gainXp(g.v); sfx('gem'); }
+    }
+    this.gems = this.gems.filter(g => !g.dead && g.t < 30);
+    if (this.mode === 'online-coop' && this.xpPool > this.xpSeen) { const v = this.xpPool - this.xpSeen; this.xpSeen = this.xpPool; this.gainXp(v); }
+  }
+
+  // XP はパーティ共有。人間プレイヤーが選択、AIは自動選択
+  gainXp(v) {
+    const lead = this.local || this.players[0];
+    if (!lead) return;
+    lead.xp += v;
+    while (lead.xp >= lead.xpNext) {
+      lead.xp -= lead.xpNext; lead.level++; lead.xpNext = Math.round(5 + lead.level * 3.2 + lead.level ** 1.5);
+      for (const p of this.players) if (p !== lead && p.ctrl === 'ai') { this.applyUpgradeTo(p, pick(this.choicesFor(p, 1))); p.level = lead.level; }
+      sfx('level');
+      if (lead.ctrl === 'ai') this.applyUpgradeTo(lead, pick(this.choicesFor(lead, 3)));
+      else this.pendingLevels++;
+    }
+    if (this.pendingLevels > 0 && !this.choosing) this.offerUpgrade();
+  }
+
+  choicesFor(p, n) {
+    const pool = UPGRADES.filter(u => !u.max || (p.ups[u.id] || 0) < u.max);
+    const out = [];
+    while (out.length < n && pool.length) out.push(pool.splice(Math.floor(Math.random() * pool.length), 1)[0]);
+    return out;
+  }
+
+  offerUpgrade() {
+    const p = this.local;
+    if (!p) return;
+    this.choosing = true;
+    const online = this.mode.startsWith('online');
+    if (!online) this.paused = true;
+    this.hooks.onLevelUp?.(this.choicesFor(p, 3), up => {
+      this.applyUpgradeTo(p, up);
+      this.pendingLevels--;
+      this.choosing = false;
+      if (!online) this.paused = false;
+      if (this.pendingLevels > 0) this.offerUpgrade();
+    });
+  }
+
+  applyUpgradeTo(p, up) {
+    if (!up) return;
+    up.apply(p);
+    p.ups[up.id] = (p.ups[up.id] || 0) + 1;
+  }
+
+  // ---------- 終了判定 ----------
+  checkEnd() {
+    if (this.over || DUEL_MODES.has(this.mode) || this.isGuest) return;
+    if (this.players.every(p => !p.alive)) this.finish(false);
+  }
+
+  finish(win) {
+    if (this.over) return;
+    this.over = true;
+    this.running = false;
+    let title, sub;
+    if (DUEL_MODES.has(this.mode)) {
+      const s = this.players.map(p => this.duel.scores[p.id]).join(' - ');
+      title = win ? 'VICTORY' : 'DEFEAT'; sub = `スコア ${s}`;
+    } else if (this.mode === 'story') {
+      title = win ? 'STAGE CLEAR' : 'GAME OVER';
+      sub = win ? (this.stageIndex === STAGES.length - 1 ? 'すべてのステージを制覇した！' : `${this.stage.name} を突破` ) : `${this.stage.name} · 撃破 ${this.kills}`;
+    } else {
+      title = 'GAME OVER'; sub = `WAVE ${this.wave} · 撃破 ${this.kills} · スコア ${this.score}`;
+    }
+    sfx(win ? 'win' : 'lose');
+    if (this.mode === 'online-coop' && this.isHost) this.send({ k: 'over', title, sub });
+    this.result = { win, title, sub, mode: this.mode, score: this.score, wave: this.wave, stage: this.stageIndex };
+    this.hooks.onOver?.(this.result);
+  }
+
+  stop() { this.running = false; }
+
+  // ---------- ネットワーク ----------
+  send(msg) { if (this.net && this.mode?.startsWith('online')) this.net.game(msg); }
+
+  updateNet(dt) {
+    if (!this.net) return;
+    this.netTimer -= dt;
+    const me = this.local;
+    if (this.netTimer <= 0 && me) {
+      this.netTimer = 1 / 20;
+      this.send({ k: 'p', id: me.id, x: Math.round(me.x), y: Math.round(me.y), a: +me.angle.toFixed(2), hp: Math.round(me.hp), m: me.maxHp, al: me.alive ? 1 : 0, lv: me.level });
+    }
+    if (this.mode === 'online-coop' && this.isHost) {
+      this.snapTimer -= dt;
+      if (this.snapTimer <= 0) {
+        this.snapTimer = 1 / 15;
+        this.send({ k: 'w', e: this.enemies.slice(0, 120).map(e => [e.id, e.type, Math.round(e.x), Math.round(e.y), Math.round(e.hp), Math.round(e.maxHp), e.r, e.color, e.boss ? e.name : 0]),
+          eb: this.ebullets.slice(0, 200).map(b => [Math.round(b.x), Math.round(b.y), Math.round(b.vx), Math.round(b.vy), b.r, b.dmg]),
+          wave: this.wave, score: this.score, kills: this.kills, xp: this.xpPool });
+      }
+    }
+  }
+
+  onNet(msg) {
+    if (!this.running && msg.k !== 'over') return;
+    const p = this.players.find(q => q.id === msg.id);
+    if (msg.k === 'p' && p && p.ctrl === 'remote') {
+      p.tx = msg.x; p.ty = msg.y; p.angle = msg.a; p.hp = msg.hp; p.maxHp = msg.m; p.level = msg.lv;
+      const wasAlive = p.alive; p.alive = !!msg.al;
+      if (wasAlive && !p.alive) this.burst(p.x, p.y, p.color, 40, 300);
+    } else if (msg.k === 'shot' && p && p.ctrl === 'remote') {
+      for (const s of msg.b) this.bullets.push({ x: s[0], y: s[1], vx: s[2], vy: s[3], dmg: s[4], pierce: s[5], r: s[6], owner: p.id, color: p.color, life: 1.4, hitIds: [],
+        visual: this.isGuest });
+    } else if (msg.k === 'nova' && p && p.ctrl === 'remote') {
+      this.rings.push({ x: msg.x, y: msg.y, r: 10, max: 260, color: p.color, life: 0.45 });
+      this.applyNova(p.id, msg.x, msg.y, msg.d);
+    } else if (msg.k === 'dead' && p && DUEL_MODES.has(this.mode)) {
+      p.alive = false; p.hp = 0;
+      this.roundLost(p);
+    } else if (msg.k === 'w' && this.isGuest) {
+      const map = new Map(this.enemies.map(e => [e.id, e]));
+      const next = [];
+      let boss = null;
+      for (const [id, type, x, y, hp, maxHp, r, color, bossName] of msg.e) {
+        let e = map.get(id);
+        if (!e) e = { id, type, x, y, r, color, flash: 0, t: 0 };
+        if (e.hp !== undefined && hp < e.hp) e.flash = 0.08;
+        Object.assign(e, { tx: x, ty: y, hp, maxHp, r, color, boss: !!bossName, name: bossName || undefined });
+        if (bossName) boss = e;
+        next.push(e);
+      }
+      for (const e of this.enemies) if (!next.some(n => n.id === e.id)) this.burst(e.x, e.y, e.color, 12, 200);
+      this.enemies = next; this.boss = boss;
+      this.ebullets = msg.eb.map(([x, y, vx, vy, r, dmg]) => ({ x, y, vx, vy, r, dmg, life: 1 }));
+      if (msg.wave !== this.wave) { this.wave = msg.wave; this.banner(`WAVE ${msg.wave}`); const me = this.local; if (me && !me.alive) this.revive(me); }
+      this.score = msg.score; this.kills = msg.kills; this.xpPool = msg.xp;
+    } else if (msg.k === 'over' && this.isGuest) {
+      this.over = true; this.running = false;
+      this.result = { win: false, title: msg.title, sub: msg.sub, mode: this.mode };
+      sfx('lose');
+      this.hooks.onOver?.(this.result);
+    }
+  }
+
+  playerLeft(id) {
+    const i = this.players.findIndex(p => p.id === id);
+    if (i < 0) return;
+    const [p] = this.players.splice(i, 1);
+    this.burst(p.x, p.y, p.color, 30, 250);
+    if (this.mode === 'online-duel' && this.running) { this.duel.pause = 99; this.finish(true); }
+  }
+
+  // ---------- エフェクト ----------
+  burst(x, y, color, n, sp) {
+    if (this.parts.length > 900) return;
+    for (let i = 0; i < n; i++) {
+      const a = Math.random() * Math.PI * 2, s = rand(0.2, 1) * sp;
+      this.parts.push({ x, y, vx: Math.cos(a) * s, vy: Math.sin(a) * s, life: rand(0.3, 0.7), max: 0.7, color, size: rand(1.5, 3.5) });
+    }
+  }
+
+  updateEffects(dt) {
+    for (const q of this.parts) { q.x += q.vx * dt; q.y += q.vy * dt; q.vx *= 0.93; q.vy *= 0.93; q.life -= dt; }
+    this.parts = this.parts.filter(q => q.life > 0);
+    for (const t of this.texts) { t.y -= 40 * dt; t.life -= dt; }
+    this.texts = this.texts.filter(t => t.life > 0);
+    for (const r of this.rings) { r.life -= dt; r.r += (r.max - r.r) * Math.min(1, dt * 12); }
+    this.rings = this.rings.filter(r => r.life > 0);
+    this.shake = Math.max(0, this.shake - dt * 40);
+  }
+
+  hud() {
+    const p = this.local || this.players[0];
+    let label;
+    if (this.duel) label = `ROUND ${this.duel.round} · ${this.players.map(q => `${q.name} ${this.duel.scores[q.id] ?? 0}`).join(' / ')}`;
+    else if (this.mode === 'story') label = this.bossSpawned ? `STAGE ${this.stageIndex + 1} · BOSS` : `STAGE ${this.stageIndex + 1} · ${Math.min(this.stageKills, this.stage.kills)}/${this.stage.kills}`;
+    else label = `WAVE ${this.wave}`;
+    return {
+      mode: MODE_NAMES[this.mode], label, score: this.score, kills: this.kills,
+      hp: p ? p.hp / p.maxHp : 0, hpText: p ? `${Math.ceil(p.hp)}/${p.maxHp}` : '',
+      xp: p ? p.xp / p.xpNext : 0, level: p ? p.level : 1,
+      dash: p ? clamp(1 - p.dashCd / p.st.dashCd, 0, 1) : 0, nova: p ? clamp(1 - p.novaCd / p.st.novaCd, 0, 1) : 0,
+      boss: this.boss ? { name: this.boss.name, hp: this.boss.hp / this.boss.maxHp } : null,
+      allies: this.players.filter(q => q !== p).map(q => ({ name: q.name, color: q.color, hp: q.hp / q.maxHp, alive: q.alive })),
+    };
+  }
+
+  // ---------- 描画 ----------
+  resize() {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const c = this.canvas;
+    c.width = Math.floor(c.clientWidth * dpr); c.height = Math.floor(c.clientHeight * dpr);
+    this.scale = Math.min(c.width / W, c.height / H);
+    this.ox = (c.width - W * this.scale) / 2; this.oy = (c.height - H * this.scale) / 2;
+    this.dpr = dpr;
+  }
+
+  toWorld(clientX, clientY) {
+    const rect = this.canvas.getBoundingClientRect();
+    const x = (clientX - rect.left) * this.dpr, y = (clientY - rect.top) * this.dpr;
+    return { x: (x - this.ox) / this.scale, y: (y - this.oy) / this.scale };
+  }
+
+  render() {
+    const c = this.ctx, cv = this.canvas;
+    if (!this.scale) this.resize();
+    c.setTransform(1, 0, 0, 1, 0, 0);
+    c.fillStyle = '#05060f'; c.fillRect(0, 0, cv.width, cv.height);
+    const sx = this.shake ? rand(-this.shake, this.shake) : 0, sy = this.shake ? rand(-this.shake, this.shake) : 0;
+    c.setTransform(this.scale, 0, 0, this.scale, this.ox + sx * this.scale, this.oy + sy * this.scale);
+
+    // 背景
+    c.fillStyle = '#080a1c'; c.fillRect(0, 0, W, H);
+    c.strokeStyle = 'rgba(76,201,240,0.07)'; c.lineWidth = 1;
+    c.beginPath();
+    const off = (this.time * 20) % 80;
+    for (let x = -off; x <= W; x += 80) { c.moveTo(x, 0); c.lineTo(x, H); }
+    for (let y = -off; y <= H; y += 80) { c.moveTo(0, y); c.lineTo(W, y); }
+    c.stroke();
+    c.fillStyle = 'rgba(255,255,255,0.5)';
+    for (const s of this.stars) c.fillRect(s.x, s.y, s.s, s.s);
+    c.strokeStyle = this.duel ? 'rgba(255,92,205,0.6)' : 'rgba(76,201,240,0.5)'; c.lineWidth = 3;
+    c.strokeRect(1.5, 1.5, W - 3, H - 3);
+    if (this.duel) { c.setLineDash([12, 14]); c.beginPath(); if (W >= H) { c.moveTo(W / 2, 0); c.lineTo(W / 2, H); } else { c.moveTo(0, H / 2); c.lineTo(W, H / 2); } c.strokeStyle = 'rgba(255,92,205,0.15)'; c.stroke(); c.setLineDash([]); }
+
+    c.globalCompositeOperation = 'lighter';
+    for (const g of this.gems) {
+      const pulse = 1 + Math.sin(g.t * 8) * 0.2;
+      c.fillStyle = g.v >= 3 ? '#ffe66d' : '#80ff72';
+      c.beginPath(); c.moveTo(g.x, g.y - 6 * pulse); c.lineTo(g.x + 5, g.y); c.lineTo(g.x, g.y + 6 * pulse); c.lineTo(g.x - 5, g.y); c.fill();
+    }
+    for (const q of this.parts) { c.globalAlpha = Math.max(0, q.life / q.max); c.fillStyle = q.color; c.fillRect(q.x - q.size / 2, q.y - q.size / 2, q.size, q.size); }
+    c.globalAlpha = 1;
+    for (const r of this.rings) { c.globalAlpha = r.life / 0.45; c.strokeStyle = r.color; c.lineWidth = 6; c.beginPath(); c.arc(r.x, r.y, r.r, 0, Math.PI * 2); c.stroke(); }
+    c.globalAlpha = 1;
+    c.globalCompositeOperation = 'source-over';
+
+    for (const e of this.enemies) this.drawEnemy(c, e);
+    for (const p of this.players) this.drawPlayer(c, p);
+
+    c.globalCompositeOperation = 'lighter';
+    for (const b of this.bullets) {
+      c.strokeStyle = b.color; c.lineWidth = b.r * 1.6; c.lineCap = 'round';
+      c.beginPath(); c.moveTo(b.x, b.y); c.lineTo(b.x - b.vx * 0.02, b.y - b.vy * 0.02); c.stroke();
+    }
+    for (const b of this.ebullets) {
+      c.fillStyle = '#ff2a6d'; c.beginPath(); c.arc(b.x, b.y, b.r + 3, 0, Math.PI * 2); c.fill();
+      c.fillStyle = '#ffd6e0'; c.beginPath(); c.arc(b.x, b.y, b.r * 0.55, 0, Math.PI * 2); c.fill();
+    }
+    c.globalCompositeOperation = 'source-over';
+
+    c.font = 'bold 18px system-ui, sans-serif'; c.textAlign = 'center';
+    for (const t of this.texts) { c.globalAlpha = Math.min(1, t.life * 2); c.fillStyle = t.color; c.fillText(t.text, t.x, t.y); }
+    c.globalAlpha = 1;
+  }
+
+  drawPlayer(c, p) {
+    if (!p.alive) {
+      c.globalAlpha = 0.35; c.strokeStyle = p.color; c.setLineDash([4, 6]);
+      c.beginPath(); c.arc(p.x, p.y, p.r, 0, Math.PI * 2); c.stroke(); c.setLineDash([]); c.globalAlpha = 1;
+      return;
+    }
+    if (p.inv > 0 && Math.floor(this.time * 20) % 2) c.globalAlpha = 0.4;
+    c.save(); c.translate(p.x, p.y); c.rotate(p.angle);
+    c.shadowColor = p.color; c.shadowBlur = 18;
+    c.fillStyle = p.color;
+    c.beginPath(); c.moveTo(22, 0); c.lineTo(-14, -14); c.lineTo(-7, 0); c.lineTo(-14, 14); c.closePath(); c.fill();
+    c.shadowBlur = 0;
+    c.fillStyle = '#fff'; c.beginPath(); c.arc(2, 0, 4, 0, Math.PI * 2); c.fill();
+    c.restore();
+    c.globalAlpha = 1;
+    if (this.players.length > 1 || p.ctrl !== 'local') {
+      c.font = '12px system-ui, sans-serif'; c.textAlign = 'center'; c.fillStyle = p.color;
+      c.fillText(p.name, p.x, p.y - 30);
+      c.fillStyle = 'rgba(255,255,255,.15)'; c.fillRect(p.x - 20, p.y + 24, 40, 4);
+      c.fillStyle = p.color; c.fillRect(p.x - 20, p.y + 24, 40 * Math.max(0, p.hp / p.maxHp), 4);
+    }
+  }
+
+  drawEnemy(c, e) {
+    c.save(); c.translate(e.x, e.y);
+    const col = e.flash > 0 ? '#ffffff' : e.color;
+    c.strokeStyle = col; c.fillStyle = col + '33'; c.lineWidth = e.boss ? 4 : 2.5;
+    c.shadowColor = e.color; c.shadowBlur = e.boss ? 30 : 12;
+    c.beginPath();
+    const t = e.t || 0;
+    if (e.boss) {
+      const n = 8;
+      for (let k = 0; k <= n * 2; k++) { const a = k / (n * 2) * Math.PI * 2 + t * 0.6, rr = k % 2 ? e.r * 0.72 : e.r; c.lineTo(Math.cos(a) * rr, Math.sin(a) * rr); }
+      c.fill(); c.stroke();
+      c.beginPath(); c.arc(0, 0, e.r * 0.35 + Math.sin(t * 5) * 3, 0, Math.PI * 2); c.fillStyle = col; c.fill();
+    } else if (e.type === 'runner') {
+      c.rotate(t * 8); c.moveTo(e.r, 0); c.lineTo(-e.r, e.r * 0.8); c.lineTo(-e.r, -e.r * 0.8); c.closePath(); c.fill(); c.stroke();
+    } else if (e.type === 'tank') {
+      c.rotate(t * 0.5); c.rect(-e.r, -e.r, e.r * 2, e.r * 2); c.fill(); c.stroke();
+    } else if (e.type === 'sniper') {
+      for (let k = 0; k < 6; k++) { const a = k / 6 * Math.PI * 2; c.lineTo(Math.cos(a) * e.r, Math.sin(a) * e.r); }
+      c.closePath(); c.fill(); c.stroke(); c.beginPath(); c.arc(0, 0, 3, 0, Math.PI * 2); c.fillStyle = col; c.fill();
+    } else if (e.type === 'splitter') {
+      c.rotate(t * 2); for (let k = 0; k < 4; k++) { const a = k / 4 * Math.PI * 2; c.lineTo(Math.cos(a) * e.r, Math.sin(a) * e.r); }
+      c.closePath(); c.fill(); c.stroke();
+    } else {
+      c.arc(0, 0, e.r, 0, Math.PI * 2); c.fill(); c.stroke();
+    }
+    c.restore();
+    if (!e.boss && e.hp < e.maxHp) {
+      c.fillStyle = 'rgba(255,255,255,.15)'; c.fillRect(e.x - e.r, e.y - e.r - 8, e.r * 2, 3);
+      c.fillStyle = e.color; c.fillRect(e.x - e.r, e.y - e.r - 8, e.r * 2 * Math.max(0, e.hp / e.maxHp), 3);
+    }
+  }
+}

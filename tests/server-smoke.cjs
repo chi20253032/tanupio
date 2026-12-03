@@ -1,123 +1,97 @@
+// マッチメイキングサーバーのスモークテスト（:10000 で起動済みであること）
 const assert = require('node:assert/strict');
-function queuedSafeMode(a, b) { return a.gameMode === 'coop' && b.gameMode === 'coop'; }
-const { spawn } = require('node:child_process');
-const { setTimeout: delay } = require('node:timers/promises');
 const WebSocket = require('ws');
 
-(async () => {
-  const port = 18765;
-  const child = spawn(process.execPath, ['server/matchmaking.cjs'], {
-    env: { ...process.env, PORT: String(port), ALLOWED_ORIGIN: '*' },
-    stdio: 'ignore'
-  });
-  const open = url => new Promise((resolve, reject) => {
-    const ws = new WebSocket(url);
-    ws.once('open', () => resolve(ws));
-    ws.once('error', reject);
-  });
-  let nextCall = 0;
-  const next = ws => { const call = ++nextCall; return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error('Timed out waiting for matchmaking message #' + call)), 5000);
-    ws.once('message', data => { clearTimeout(timer); resolve(JSON.parse(data.toString())); });
-  }); };
-  try {
-    let health;
-    for (let i = 0; i < 40; i++) {
-      try { health = await fetch('http://127.0.0.1:' + port + '/health').then(r => r.json()); break; }
-      catch { await delay(100); }
-    }
-    assert.equal(health?.ok, true);
-    const a = await open('ws://127.0.0.1:' + port);
-    const b = await open('ws://127.0.0.1:' + port);
-    a.send(JSON.stringify({ type: 'join' }));
-    assert.equal((await next(a)).type, 'queued');
-    b.send(JSON.stringify({ type: 'join' }));
-    assert.equal((await next(b)).type, 'queued');
-    const [ma, mb] = await Promise.all([next(a), next(b)]);
-    assert.equal(ma.type, 'matched');
-    assert.equal(mb.type, 'matched');
-    assert.equal(ma.role, 'host');
-    assert.equal(mb.role, 'guest');
-    assert.ok(ma.room && ma.room === mb.room, 'quick-match pair does not share a relay room');
-    const quickToGuest = next(b);
-    a.send(JSON.stringify({ type: 'game-data', data: { type: 'state', hp: 91, player: 'host' } }));
-    assert.deepEqual(await quickToGuest, { type: 'game-data', data: { type: 'state', hp: 91, player: 'host' } });
-    const quickToHost = next(a);
-    b.send(JSON.stringify({ type: 'game-data', data: { type: 'input', x: 1, fire: true } }));
-    assert.deepEqual(await quickToHost, { type: 'game-data', data: { type: 'input', x: 1, fire: true } });
-    const coopA = await open('ws://127.0.0.1:' + port);
-    const coopB = await open('ws://127.0.0.1:' + port);
-    coopA.send(JSON.stringify({ type: 'join', gameMode: 'coop' }));
-    assert.equal((await next(coopA)).type, 'queued');
-    const duelWait = await open('ws://127.0.0.1:' + port);
-    duelWait.send(JSON.stringify({ type: 'join', gameMode: 'duel' }));
-    assert.equal((await next(duelWait)).type, 'queued');
-    coopB.send(JSON.stringify({ type: 'join', gameMode: 'coop' }));
-    assert.equal((await next(coopB)).type, 'queued');
-    const [ca, cb] = await Promise.all([next(coopA), next(coopB)]);
-    assert.equal(ca.type, 'matched');
-    assert.equal(cb.type, 'matched');
-    assert.equal(ca.gameMode, 'coop');
-    assert.equal(cb.gameMode, 'coop');
-    assert.equal(ca.room, cb.room);
-    assert.equal(queuedSafeMode(ca, cb), true);
-    coopA.close(); coopB.close(); duelWait.close();
-    const host = await open('ws://127.0.0.1:' + port);
-    const guest = await open('ws://127.0.0.1:' + port);
-    host.send(JSON.stringify({ type: 'create-room', name: 'Test Room', gameMode: 'coop' }));
-    const created = await next(host);
-    assert.equal(created.type, 'room-created');
-    assert.equal(created.code.length, 6);
-    assert.equal(created.gameMode, 'coop');
-    host.send(JSON.stringify({ type: 'list-rooms' }));
-    const roomList = await next(host);
-    assert.equal(roomList.type, 'room-list');
-    assert.equal(roomList.rooms.length, 1);
-    const hostNotice = new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error('Timed out waiting for host room notification')), 5000);
-      host.once('message', data => { clearTimeout(timer); resolve(JSON.parse(data.toString())); });
+const URL = process.env.MATCH_URL || 'ws://127.0.0.1:10000';
+
+function client() {
+  return new Promise((resolve, reject) => {
+    const ws = new WebSocket(URL);
+    const inbox = [];
+    const waiters = [];
+    ws.on('message', raw => {
+      const msg = JSON.parse(raw.toString());
+      const i = waiters.findIndex(w => w.type === msg.type);
+      if (i >= 0) waiters.splice(i, 1)[0].resolve(msg); else inbox.push(msg);
     });
-    guest.send(JSON.stringify({ type: 'join-room', code: created.code.toLowerCase() }));
-    const joined = await next(guest);
-    assert.equal(joined.type, 'room-joined');
-    assert.equal(joined.gameMode, 'coop');
-    const hostJoined = await hostNotice;
-    assert.equal(hostJoined.type, 'room-player-joined');
-    const relayToHost = next(host);
-    guest.send(JSON.stringify({ type: 'game-data', data: { type: 'input', x: -1, fire: true } }));
-    const relayedInput = await relayToHost; assert.equal(relayedInput.type, 'game-data'); assert.equal(relayedInput.data.type, 'input'); assert.equal(relayedInput.data.x, -1); assert.ok(relayedInput.from, 'relay sender ID is missing');
-    const relayToGuest = next(guest);
-    host.send(JSON.stringify({ type: 'game-data', data: { type: 'state', hp: 87, enemies: [{ x: 0.5, y: 0.5 }] } }));
-    const relayedState = await relayToGuest; assert.equal(relayedState.type, 'game-data'); assert.equal(relayedState.data.hp, 87); assert.ok(relayedState.from, 'state sender ID is missing');
-    guest.send(JSON.stringify({ type: 'join-room', code: created.code }));
-    assert.equal((await next(guest)).type, 'room-error');
-    // Fill the invite room to its advertised ten-player limit.
-    const extraPlayers = [];
-    for (let i = 0; i < 8; i++) {
-      const member = await open('ws://127.0.0.1:' + port);
-      extraPlayers.push(member);
-      member.send(JSON.stringify({ type: 'join-room', code: created.code, playerName: 'PLAYER ' + (i + 3) }));
-      const result = await next(member);
-      assert.equal(result.type, 'room-joined');
-      assert.equal(result.maxPlayers, 10);
-      assert.equal(result.players.length, i + 3);
-    }
-    const fullRoom = await open('ws://127.0.0.1:' + port);
-    fullRoom.send(JSON.stringify({ type: 'join-room', code: created.code }));
-    assert.equal((await next(fullRoom)).type, 'room-error', '11th player was allowed into a full room');
-    host.send(JSON.stringify({ type: 'list-rooms' }));
-    const roomListAfterFull = await new Promise((resolve, reject) => { const timer=setTimeout(()=>reject(new Error('Timed out waiting for room-list')),5000); const handler=data=>{const msg=JSON.parse(data.toString());if(msg.type==='room-list'){clearTimeout(timer);host.off('message',handler);resolve(msg)}};host.on('message',handler); });
-    assert.equal(roomListAfterFull.rooms.length, 0, 'full room is still listed as joinable');
-    const tenPlayerRelayWaiters = [guest, ...extraPlayers].map(member => new Promise(resolve => member.once('message', data => resolve(JSON.parse(data.toString())))));
-    host.send(JSON.stringify({ type: 'game-data', data: { type: 'state', playerCount: 10 } }));
-    const tenPlayerRelays = await Promise.all(tenPlayerRelayWaiters);
-    assert.ok(tenPlayerRelays.every(message => message.type === 'game-data' && message.data.playerCount === 10), 'game state was not broadcast to every room participant');
-    fullRoom.close();
-    for (const member of extraPlayers) member.close();
-    guest.close(); host.close();
-    a.close(); b.close();
-    process.stdout.write('PASS: duel/coop queue separation, room mode metadata, and bidirectional game relay\n');
-  } finally {
-    child.kill('SIGTERM');
+    ws.next = type => {
+      const i = inbox.findIndex(m => m.type === type);
+      if (i >= 0) return Promise.resolve(inbox.splice(i, 1)[0]);
+      return new Promise((res, rej) => {
+        const t = setTimeout(() => rej(new Error('timeout waiting ' + type)), 4000);
+        waiters.push({ type, resolve: m => { clearTimeout(t); res(m); } });
+      });
+    };
+    ws.json = v => ws.send(JSON.stringify(v));
+    ws.on('open', () => resolve(ws));
+    ws.on('error', reject);
+  });
+}
+
+(async () => {
+  const health = await (await fetch('http://127.0.0.1:10000/health')).json();
+  assert.equal(health.ok, true);
+  assert.equal(health.maxRoomPlayers, 10);
+
+  // クイックマッチ
+  const a = await client(), b = await client();
+  a.json({ type: 'join', gameMode: 'duel', playerName: 'A' });
+  b.json({ type: 'join', gameMode: 'duel', playerName: 'B' });
+  const [ma, mb] = await Promise.all([a.next('matched'), b.next('matched')]);
+  assert.equal(ma.role, 'host'); assert.equal(mb.role, 'guest');
+  assert.equal(ma.opponent.id, mb.playerId);
+  assert.equal(mb.opponent.name, 'A');
+  a.json({ type: 'game-data', data: { k: 'p', x: 1 } });
+  const relay = await b.next('game-data');
+  assert.equal(relay.data.x, 1); assert.equal(relay.from, ma.playerId);
+  a.json({ type: 'leave' });
+  await b.next('opponent-left');
+
+  // 協力ルーム（最大10人）
+  const host = await client();
+  host.json({ type: 'create-room', gameMode: 'coop', playerName: 'HOST' });
+  const created = await host.next('room-created');
+  assert.equal(created.code.length, 6);
+  assert.equal(created.maxPlayers, 10);
+  const guests = [];
+  for (let i = 0; i < 9; i++) {
+    const g = await client();
+    g.json({ type: 'join-room', code: created.code.toLowerCase(), playerName: 'G' + i });
+    const joined = await g.next('room-joined');
+    assert.equal(joined.players.length, i + 2);
+    guests.push(g);
   }
-})().catch(error => { console.error(error); process.exitCode = 1; });
+  const extra = await client();
+  extra.json({ type: 'join-room', code: created.code, playerName: 'X' });
+  assert.match((await extra.next('room-error')).message, /満員/);
+
+  extra.json({ type: 'list-rooms' });
+  assert.equal((await extra.next('room-list')).rooms.some(r => r.code === created.code), false);
+
+  host.json({ type: 'game-data', data: { k: 'start' } });
+  const got = await Promise.all(guests.map(g => g.next('game-data')));
+  assert.ok(got.every(m => m.data.k === 'start'));
+
+  guests[0].close();
+  const left = await host.next('room-player-left');
+  assert.ok(left.playerId);
+
+  // 対戦ルームは2人まで
+  const dh = await client(), d1 = await client(), d2 = await client();
+  dh.json({ type: 'create-room', gameMode: 'duel' });
+  const dr = await dh.next('room-created');
+  d1.json({ type: 'join-room', code: dr.code }); await d1.next('room-joined');
+  d2.json({ type: 'join-room', code: dr.code }); await d2.next('room-error');
+
+  host.close();
+  await guests[1].next('room-closed');
+
+  // 不正メッセージでも落ちない
+  extra.send('not json');
+  await new Promise(r => setTimeout(r, 200));
+  assert.equal((await (await fetch('http://127.0.0.1:10000/health')).json()).ok, true);
+
+  for (const s of [a, b, extra, dh, d1, d2, ...guests]) s.close();
+  console.log('server smoke: OK');
+  setTimeout(() => process.exit(0), 100);
+})().catch(e => { console.error(e); process.exit(1); });
