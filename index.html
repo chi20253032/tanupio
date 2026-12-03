@@ -53,6 +53,7 @@
     <div class="panel title-panel">
       <h1><span>TANUPIO</span>NEON ARENA</h1>
       <p class="tag">ネオンの戦場で生き残れ</p>
+      <div id="seasonBanner" class="season-banner" aria-live="polite"></div>
       <div class="menu-grid">
         <button id="survival" class="big">SURVIVAL<small>無限ウェーブ・5波ごとにボス</small></button>
         <button id="story" class="big">STORY<small>全8ステージ・専用ボス</small></button>
@@ -60,9 +61,11 @@
         <button id="aiVersus">AI VERSUS<small>AIと3本先取</small></button>
         <button id="aiDemo">AI DEMO<small>AIの戦いを観戦</small></button>
         <button id="onlineBtn">ONLINE PLAY<small>対戦・最大10人協力</small></button>
+        <button id="seasonalRaid" class="season-btn">SEASONAL RAID<small id="seasonSub">年中行事イベント</small></button>
       </div>
       <div class="menu-foot">
         <span id="best"></span>
+        <span id="rewards"></span>
         <button id="soundToggle" class="toggle" role="switch" aria-checked="true">SOUND ON</button>
         <button id="helpBtn" class="toggle">操作方法</button>
       </div>
@@ -86,7 +89,7 @@
         <label class="field">名前 <input id="playerName" maxlength="16" placeholder="PLAYER"></label>
         <div class="seg" role="radiogroup">
           <label><input type="radio" name="onlineMode" value="duel" checked> 1対1 対戦</label>
-          <label><input type="radio" name="onlineMode" value="coop"> 最大10人 協力</label>
+          <label><input type="radio" name="onlineMode" value="coop"> 協力（クイック2人・ルーム最大10人）</label>
         </div>
         <div class="row">
           <button id="quickMatch">クイックマッチ</button>

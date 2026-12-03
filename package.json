@@ -4,7 +4,7 @@
   "private": true,
   "scripts": {
     "start": "node server/matchmaking.cjs",
-    "test": "node tests/server-smoke.cjs && node tests/smoke.cjs"
+    "test": "node tests/season-unit.mjs && node tests/server-smoke.cjs && node tests/smoke.cjs"
   },
   "dependencies": {
     "ws": "8.18.3"

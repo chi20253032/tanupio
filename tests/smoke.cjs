@@ -85,6 +85,25 @@ const snap = page => page.evaluate(() => window.__NEON_TEST__.snapshot());
     await page.locator('#toMenu').click();
     await page.locator('#menu').waitFor({ state: 'visible' });
 
+    // --- 季節イベント ---
+    await page.goto(URL + '&season=halloween'); await page.locator('#menu').waitFor({ state: 'visible' });
+    assert.match(await page.locator('#seasonBanner').textContent(), /ハロウィン/);
+    assert.equal(await page.locator('#seasonalRaid').isDisabled(), false);
+    await page.locator('#seasonalRaid').click();
+    s = await snap(page);
+    assert.equal(s.mode, 'seasonal'); assert.equal(s.season, 'halloween');
+    await page.evaluate(() => { const t = window.__NEON_TEST__; t.manual(true); t.clearEnemies(); t.setKills(30); t.game.waveDelay = 0; t.step(1 / 60, 2); });
+    s = await snap(page);
+    assert.equal(s.boss?.type, 'seasonal-boss'); assert.equal(s.boss.name, 'PUMPKIN KING');
+    await page.evaluate(() => window.__NEON_TEST__.killAll());
+    await page.locator('#over').waitFor({ state: 'visible' });
+    assert.match(await page.locator('#overTitle').textContent(), /SEASON CLEAR/);
+    assert.deepEqual((await snap(page)).rewards, ['halloween']);
+    await page.evaluate(() => window.__NEON_TEST__.manual(false));
+    await page.locator('#toMenu').click();
+    assert.match(await page.locator('#rewards').textContent(), /ジャック・オ・ランタン/);
+    await page.goto(URL); await page.locator('#menu').waitFor({ state: 'visible' });
+
     // --- ストーリー ---
     await page.locator('#story').click();
     assert.equal(await page.locator('#stageList button').count(), 8);
@@ -158,6 +177,20 @@ const snap = page => page.evaluate(() => window.__NEON_TEST__.snapshot());
     await b.evaluate(() => window.__NEON_TEST__.hurtLocal(9999));
     await a.waitForFunction(() => Object.values(window.__NEON_TEST__.snapshot().duel).includes(1), null, { timeout: 5000 }).catch(async e => { console.log(JSON.stringify(await snap(a)), JSON.stringify(await snap(b))); throw e; });
     for (const p of [a, b]) { await p.evaluate(() => window.__NEON_TEST__.game.stop()); await p.goto(URL); await p.locator('#onlineBtn').click(); }
+
+    // クイックマッチ協力（2人）
+    for (const p of [a, b]) await p.locator('input[value=coop]').check();
+    await a.locator('#quickMatch').click();
+    await b.locator('#quickMatch').click();
+    for (const p of [a, b]) await p.waitForFunction(() => { const s = window.__NEON_TEST__.snapshot(); return s.mode === 'online-coop' && s.players.length === 2; });
+    assert.equal(await a.evaluate(() => window.__NEON_TEST__.game.isHost), true);
+    assert.equal(await b.evaluate(() => window.__NEON_TEST__.game.isHost), false);
+    await b.waitForFunction(() => window.__NEON_TEST__.snapshot().enemies > 0, null, { timeout: 8000 });
+    // ホストが抜けたらゲストは終了画面へ
+    await a.evaluate(() => window.__NEON_TEST__.game.stop()); await a.goto(URL);
+    await b.locator('#over').waitFor({ state: 'visible' });
+    assert.match(await b.locator('#overTitle').textContent(), /DISCONNECTED/);
+    for (const p of [a, b]) { await p.goto(URL); await p.locator('#onlineBtn').click(); }
 
     // ルーム協力（3人）
     await a.locator('input[value=coop]').check();

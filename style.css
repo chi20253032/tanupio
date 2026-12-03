@@ -45,7 +45,11 @@ h2 { margin: 0 0 16px; letter-spacing: .1em; color: var(--cyan); text-shadow: 0 
 .menu-grid button.big { padding: 20px 10px; font-size: 1.15em; border-color: var(--cyan); }
 .menu-grid small { display: block; font-weight: 400; font-size: .72em; color: var(--dim); margin-top: 4px; letter-spacing: 0; }
 .menu-foot { display: flex; gap: 8px; align-items: center; justify-content: center; flex-wrap: wrap; margin-top: 16px; color: var(--dim); font-size: .9em; }
-.menu-foot #best { flex-basis: 100%; }
+.menu-foot #best, .menu-foot #rewards { flex-basis: 100%; }
+.season-banner { margin: -8px 0 16px; padding: 8px 12px; border-radius: 10px; border: 1px dashed var(--line); color: var(--dim); font-size: .9em; }
+.season-banner.live { border: 1px solid var(--season, var(--pink)); color: #fff; box-shadow: 0 0 18px color-mix(in srgb, var(--season, var(--pink)) 45%, transparent); }
+.menu-grid .season-btn { grid-column: 1 / -1; border-color: var(--season, var(--pink)); }
+.menu-grid .season-btn:disabled small { color: var(--dim); }
 .toggle { padding: 6px 12px; font-size: .85em; }
 .toggle[aria-checked="false"] { opacity: .55; }
 .row { display: flex; gap: 8px; justify-content: center; margin: 10px 0; flex-wrap: wrap; }

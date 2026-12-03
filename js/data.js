@@ -58,3 +58,47 @@ export const STAGES = [
 export const HIDDEN_BOSS = { name: 'NULL Ω', hp: 8200, color: '#ffffff', pat: ['spiral', 'spread', 'charge', 'snipe', 'summon', 'ring'] };
 
 export const PLAYER_COLORS = ['#4cc9f0', '#ff9f1c', '#80ff72', '#ff5ccd', '#ffe66d', '#c77dff', '#5ef2d5', '#ff6b6b', '#a0c4ff', '#fdffb6'];
+
+// 年中行事イベント（日本時間）。期間中のみ SEASONAL RAID が開催される
+export const SEASONS = [
+  { id: 'newyear',    name: 'お正月',     title: 'NEW YEAR RAID',  from: [1, 1],   to: [1, 7],
+    colors: ['#ff3b3b', '#ffd166', '#ffffff'], mix: ['chaser', 'runner', 'splitter'], kills: 30, reward: '初日の出バッジ',
+    boss: { name: 'SHISHI-MAI', hp: 3000, color: '#ff3b3b', pat: ['ring', 'charge', 'spread'] } },
+  { id: 'setsubun',   name: '節分',       title: 'SETSUBUN RAID',  from: [2, 1],   to: [2, 4],
+    colors: ['#ff4d4d', '#4d79ff', '#ffe66d'], mix: ['chaser', 'tank', 'runner'], kills: 30, reward: '福豆バッジ',
+    boss: { name: 'AKA-ONI', hp: 3200, color: '#ff4d4d', pat: ['charge', 'spread', 'summon'] } },
+  { id: 'hinamatsuri', name: 'ひな祭り',  title: 'HINA RAID',      from: [3, 1],   to: [3, 3],
+    colors: ['#ffafcc', '#cdb4db', '#a2d2ff'], mix: ['chaser', 'splitter', 'sniper'], kills: 30, reward: '菱餅バッジ',
+    boss: { name: 'HINA EMPRESS', hp: 3000, color: '#ffafcc', pat: ['spiral', 'ring'] } },
+  { id: 'kodomo',     name: 'こどもの日', title: 'KOINOBORI RAID', from: [5, 1],   to: [5, 5],
+    colors: ['#4361ee', '#f72585', '#4cc9f0'], mix: ['runner', 'chaser', 'splitter'], kills: 30, reward: '鯉のぼりバッジ',
+    boss: { name: 'KOINOBORI', hp: 3200, color: '#4361ee', pat: ['charge', 'spiral', 'charge'] } },
+  { id: 'tanabata',   name: '七夕',       title: 'TANABATA RAID',  from: [7, 1],   to: [7, 7],
+    colors: ['#ffe66d', '#80ffdb', '#c77dff'], mix: ['chaser', 'sniper', 'runner'], kills: 30, reward: '短冊バッジ',
+    boss: { name: 'MILKY WAY', hp: 3400, color: '#ffe66d', pat: ['spiral', 'snipe', 'ring'] } },
+  { id: 'obon',       name: 'お盆',       title: 'OBON RAID',      from: [8, 13],  to: [8, 16],
+    colors: ['#9bf6ff', '#bdb2ff', '#fdffb6'], mix: ['chaser', 'splitter', 'sniper'], kills: 30, reward: '灯籠バッジ',
+    boss: { name: 'TOURO SPIRIT', hp: 3400, color: '#9bf6ff', pat: ['ring', 'summon', 'spiral'] } },
+  { id: 'halloween',  name: 'ハロウィン', title: 'HALLOWEEN RAID', from: [10, 25], to: [10, 31],
+    colors: ['#ff8c00', '#9d4edd', '#80ff72'], mix: ['chaser', 'runner', 'splitter', 'sniper'], kills: 30, reward: 'ジャック・オ・ランタンバッジ',
+    boss: { name: 'PUMPKIN KING', hp: 3600, color: '#ff8c00', pat: ['spread', 'summon', 'spiral', 'charge'] } },
+  { id: 'christmas',  name: 'クリスマス', title: 'XMAS RAID',      from: [12, 20], to: [12, 25],
+    colors: ['#ef233c', '#2ec4b6', '#ffffff'], mix: ['chaser', 'tank', 'runner', 'sniper'], kills: 30, reward: 'スノーフレークバッジ',
+    boss: { name: 'KRAMPUS', hp: 3800, color: '#ef233c', pat: ['ring', 'spread', 'summon', 'spiral'] } },
+];
+
+// 日本時間の月日を返す
+export function jstMonthDay(now = Date.now()) {
+  const d = new Date(now + 9 * 3600 * 1000);
+  return [d.getUTCMonth() + 1, d.getUTCDate()];
+}
+
+const md = ([m, d]) => m * 100 + d;
+export function activeSeason(now = Date.now()) {
+  const t = md(jstMonthDay(now));
+  return SEASONS.find(s => t >= md(s.from) && t <= md(s.to)) || null;
+}
+export function nextSeason(now = Date.now()) {
+  const t = md(jstMonthDay(now));
+  return SEASONS.find(s => md(s.from) > t) || SEASONS[0];
+}

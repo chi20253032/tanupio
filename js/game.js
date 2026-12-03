@@ -1,5 +1,5 @@
 // ゲーム本体：シミュレーションと描画
-import { W, H, setWorld, ENEMIES, UPGRADES, STAGES, HIDDEN_BOSS, PLAYER_COLORS } from './data.js';
+import { W, H, setWorld, SEASONS, ENEMIES, UPGRADES, STAGES, HIDDEN_BOSS, PLAYER_COLORS } from './data.js';
 import { sfx } from './audio.js';
 import { aiControl } from './ai.js';
 
@@ -9,7 +9,7 @@ const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const d2 = (a, b) => (a.x - b.x) ** 2 + (a.y - b.y) ** 2;
 
 export const MODE_NAMES = {
-  survival: 'SURVIVAL', story: 'STORY', demo: 'AI DEMO', 'ai-coop': 'AI CO-OP',
+  survival: 'SURVIVAL', seasonal: 'SEASONAL RAID', story: 'STORY', demo: 'AI DEMO', 'ai-coop': 'AI CO-OP',
   'ai-versus': 'AI VERSUS', 'online-coop': 'ONLINE CO-OP', 'online-duel': 'ONLINE DUEL',
 };
 const DUEL_MODES = new Set(['ai-versus', 'online-duel']);
@@ -60,6 +60,7 @@ export class Game {
     this.mode = mode;
     this.stageIndex = opts.stage || 0;
     this.stage = mode === 'story' ? STAGES[this.stageIndex] : null;
+    this.season = mode === 'seasonal' ? (SEASONS.find(s => s.id === opts.season) || SEASONS[0]) : null;
     this.net = opts.net || null;
     this.isHost = opts.isHost !== false;
     this.selfId = opts.selfId || 'local';
@@ -143,6 +144,7 @@ export class Game {
     if (w >= 3) mix.push('splitter');
     if (w >= 4) mix.push('sniper');
     if (w >= 6) mix.push('tank');
+    if (this.season) return this.season.mix;
     return mix;
   }
 
@@ -158,8 +160,9 @@ export class Game {
     const def = ENEMIES[type];
     const dif = this.difficulty();
     if (x === undefined) ({ x, y } = this.edgePoint());
+    const color = this.season ? this.season.colors[Object.keys(ENEMIES).indexOf(type) % this.season.colors.length] : def.color;
     const e = { id: uid++, type, x, y, r: def.r, hp: def.hp * dif.hp, maxHp: def.hp * dif.hp, sp: def.sp * dif.sp * rand(0.9, 1.1),
-      dmg: def.dmg, color: def.color, xp: def.xp, score: def.score, cd: rand(1, 2.5), t: Math.random() * 10, flash: 0, tx: x, ty: y };
+      dmg: def.dmg, color, xp: def.xp, score: def.score, cd: rand(1, 2.5), t: Math.random() * 10, flash: 0, tx: x, ty: y };
     this.enemies.push(e);
     return e;
   }
@@ -202,6 +205,10 @@ export class Game {
         if (this.spawnTimer <= 0 && this.enemies.length < 6) { this.spawnTimer = 3; this.spawnEnemy(pick(this.enemyMix())); }
       }
       return;
+    }
+    if (this.season && !this.bossSpawned && this.stageKills >= this.season.kills) {
+      this.bossSpawned = true;
+      this.spawnBoss(this.season.boss, 'seasonal-boss');
     }
     if (this.waveDelay > 0) { this.waveDelay -= dt; if (this.waveDelay <= 0) this.nextWave(); return; }
     if (this.spawnLeft > 0) {
@@ -486,7 +493,7 @@ export class Game {
     if (e.boss) {
       this.shake = 20;
       if (this.boss === e) this.boss = null;
-      if (this.mode === 'story') { this.ebullets = []; this.finish(true); }
+      if (this.mode === 'story' || (this.season && e.type === 'seasonal-boss')) { this.ebullets = []; this.finish(true); }
       else this.score += 2000;
     }
   }
@@ -610,12 +617,15 @@ export class Game {
     } else if (this.mode === 'story') {
       title = win ? 'STAGE CLEAR' : 'GAME OVER';
       sub = win ? (this.stageIndex === STAGES.length - 1 ? 'すべてのステージを制覇した！' : `${this.stage.name} を突破` ) : `${this.stage.name} · 撃破 ${this.kills}`;
+    } else if (this.season) {
+      title = win ? 'SEASON CLEAR' : 'GAME OVER';
+      sub = win ? `${this.season.boss.name} を討伐！ 報酬「${this.season.reward}」を獲得` : `${this.season.title} · 撃破 ${this.kills}`;
     } else {
       title = 'GAME OVER'; sub = `WAVE ${this.wave} · 撃破 ${this.kills} · スコア ${this.score}`;
     }
     sfx(win ? 'win' : 'lose');
     if (this.mode === 'online-coop' && this.isHost) this.send({ k: 'over', title, sub });
-    this.result = { win, title, sub, mode: this.mode, score: this.score, wave: this.wave, stage: this.stageIndex };
+    this.result = { win, title, sub, mode: this.mode, score: this.score, wave: this.wave, stage: this.stageIndex, season: this.season?.id };
     this.hooks.onOver?.(this.result);
   }
 
@@ -690,6 +700,12 @@ export class Game {
     const [p] = this.players.splice(i, 1);
     this.burst(p.x, p.y, p.color, 30, 250);
     if (this.mode === 'online-duel' && this.running) { this.duel.pause = 99; this.finish(true); }
+    // 協力のゲストは敵をホストに任せているため、ホストが抜けたら続行できない
+    if (this.mode === 'online-coop' && this.isGuest && this.running && i === 0) {
+      this.over = true; this.running = false;
+      this.result = { win: false, title: 'DISCONNECTED', sub: 'ホストが退出しました', mode: this.mode };
+      this.hooks.onOver?.(this.result);
+    }
   }
 
   // ---------- エフェクト ----------
@@ -716,6 +732,7 @@ export class Game {
     let label;
     if (this.duel) label = `ROUND ${this.duel.round} · ${this.players.map(q => `${q.name} ${this.duel.scores[q.id] ?? 0}`).join(' / ')}`;
     else if (this.mode === 'story') label = this.bossSpawned ? `STAGE ${this.stageIndex + 1} · BOSS` : `STAGE ${this.stageIndex + 1} · ${Math.min(this.stageKills, this.stage.kills)}/${this.stage.kills}`;
+    else if (this.season) label = this.bossSpawned ? `${this.season.title} · BOSS` : `${this.season.title} · ${Math.min(this.stageKills, this.season.kills)}/${this.season.kills}`;
     else label = `WAVE ${this.wave}`;
     return {
       mode: MODE_NAMES[this.mode], label, score: this.score, kills: this.kills,

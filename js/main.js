@@ -1,6 +1,6 @@
 // 画面遷移・HUD・オンラインロビー
 import { Game, MODE_NAMES } from './game.js';
-import { STAGES, UPGRADES, ENEMIES } from './data.js';
+import { STAGES, UPGRADES, ENEMIES, SEASONS, activeSeason, nextSeason } from './data.js';
 import { setupInput } from './input.js';
 import { sfx, isSoundOn, setSound } from './audio.js';
 import { Net } from './net.js';
@@ -35,6 +35,34 @@ function renderBest() {
   const b = store.get('best', { score: 0, wave: 0 });
   const cleared = store.get('story', 0);
   $('best').textContent = `BEST: WAVE ${b.wave} · ${b.score} pts ・ STORY ${cleared}/${STAGES.length}`;
+  const got = store.get('rewards', []);
+  $('rewards').textContent = got.length ? `獲得報酬: ${got.map(id => SEASONS.find(s => s.id === id)?.reward).filter(Boolean).join('・')}` : '';
+  renderSeason();
+}
+
+// 開催中の季節イベント。テスト時は ?season=ID で強制開催
+function currentSeason() {
+  const q = new URLSearchParams(location.search).get('season');
+  if (TEST) return SEASONS.find(s => s.id === q) || activeSeason() || nextSeason();
+  return activeSeason();
+}
+function renderSeason() {
+  const s = currentSeason();
+  const banner = $('seasonBanner'), btn = $('seasonalRaid');
+  btn.disabled = !s;
+  if (s) {
+    const until = `${s.to[0]}/${s.to[1]}`;
+    banner.textContent = `🎉 ${s.name}イベント「${s.title}」開催中（〜${until} 日本時間）・ ${s.boss.name} を倒して「${s.reward}」を手に入れよう`;
+    banner.classList.add('live');
+    document.documentElement.style.setProperty('--season', s.colors[0]);
+    $('seasonSub').textContent = `${s.name}限定 · ${s.boss.name}`;
+  } else {
+    const n = nextSeason();
+    banner.textContent = `次の季節イベント: ${n.name}（${n.from[0]}/${n.from[1]}〜${n.to[0]}/${n.to[1]} 日本時間）`;
+    banner.classList.remove('live');
+    document.documentElement.style.removeProperty('--season');
+    $('seasonSub').textContent = `次回: ${n.name} ${n.from[0]}/${n.from[1]}〜`;
+  }
 }
 
 function startMode(mode, opts = {}) {
@@ -101,6 +129,10 @@ function showOver(r) {
     const b = store.get('best', { score: 0, wave: 0 });
     store.set('best', { score: Math.max(b.score, r.score), wave: Math.max(b.wave, r.wave) });
   }
+  if (r.mode === 'seasonal' && r.win && r.season) {
+    const got = store.get('rewards', []);
+    if (!got.includes(r.season)) store.set('rewards', [...got, r.season]);
+  }
   if (r.mode === 'story' && r.win) store.set('story', Math.max(store.get('story', 0), r.stage + 1));
   setTimeout(() => show('over'), 700);
 }
@@ -113,6 +145,12 @@ function togglePause() {
 
 // ---------- メニュー ----------
 $('survival').onclick = () => startMode('survival');
+$('seasonalRaid').onclick = () => {
+  const s = currentSeason();
+  if (!s) return;
+  startMode('seasonal', { season: s.id });
+  setTimeout(() => showBanner(s.title), 1200);
+};
 $('aiCoop').onclick = () => startMode('ai-coop');
 $('aiVersus').onclick = () => startMode('ai-versus');
 $('aiDemo').onclick = () => startMode('demo');
@@ -168,7 +206,7 @@ async function ensureNet() {
 function setLobbyBusy(b) { for (const id of ['quickMatch', 'createRoom', 'joinRoom', 'refreshRooms']) $(id).disabled = b; }
 
 $('quickMatch').onclick = async () => {
-  try { setLobbyBusy(true); await ensureNet(); net.send({ type: 'join', gameMode: onlineMode(), playerName: myName() }); status('対戦相手を探しています…'); }
+  try { setLobbyBusy(true); await ensureNet(); net.send({ type: 'join', gameMode: onlineMode(), playerName: myName() }); status(onlineMode() === 'coop' ? '協力相手を探しています…' : '対戦相手を探しています…'); }
   catch (e) { status(e.message); setLobbyBusy(false); }
 };
 $('createRoom').onclick = async () => {
@@ -280,7 +318,7 @@ if (TEST) {
         mode: game.mode, running: game.running, over: game.over, enemies: game.enemies.length, enemyTypes: game.enemies.map(e => e.type),
         bullets: game.bullets.length, enemyBulletCount: game.ebullets.length, x: p?.x, y: p?.y, hp: p?.hp, level: p?.level,
         players: game.players.map(q => ({ id: q.id, ctrl: q.ctrl, alive: q.alive })), kills: game.kills, wave: game.wave, score: game.score,
-        autoFire: !!p?.st.auto, boss: game.boss ? { name: game.boss.name, hp: game.boss.hp, maxHp: game.boss.maxHp, type: game.boss.type } : null,
+        autoFire: !!p?.st.auto, season: game.season?.id || null, rewards: store.get('rewards', []), boss: game.boss ? { name: game.boss.name, hp: game.boss.hp, maxHp: game.boss.maxHp, type: game.boss.type } : null,
         duel: game.duel ? { ...game.duel.scores } : null, result: game.result,
       };
     },
