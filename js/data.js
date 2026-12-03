@@ -1,7 +1,9 @@
 // ゲームデータ定義（敵・強化・ストーリー）
 // アリーナの大きさ（縦画面のオフラインプレイでは縦長に切り替える）
-export let W = 1600;
-export let H = 1000;
+export let W = 2800;
+export let H = 1800;
+// 画面の短辺に映るワールドの広さ（カメラのズーム）
+export const VIEW = 900;
 export function setWorld(w, h) { W = w; H = h; }
 
 export const ENEMIES = {

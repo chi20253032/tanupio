@@ -28,7 +28,7 @@ export function setupInput(game, canvas, onPause) {
   });
   addEventListener('blur', () => { keys.clear(); inp.mouseDown = inp.firingKey = inp.firing = false; updateMove(); });
 
-  canvas.addEventListener('mousemove', e => { const w = game.toWorld(e.clientX, e.clientY); inp.ax = w.x; inp.ay = w.y; });
+  canvas.addEventListener('mousemove', e => { inp.mouseX = e.clientX; inp.mouseY = e.clientY; inp.mouseActive = true; });
   canvas.addEventListener('mousedown', e => { if (e.button === 0) inp.mouseDown = true; if (e.button === 2) inp.dash = true; inp.firing = true; });
   addEventListener('mouseup', () => { inp.mouseDown = false; inp.firing = inp.firingKey; });
   canvas.addEventListener('contextmenu', e => e.preventDefault());
@@ -86,5 +86,7 @@ export function setupInput(game, canvas, onPause) {
   return () => {
     const s = sticks.aim, p = game.local;
     if (s && p && Math.hypot(s.dx, s.dy) > 12) { inp.ax = p.x + s.dx * 10; inp.ay = p.y + s.dy * 10; }
+    // カメラが動くので、マウス位置は毎フレームワールド座標に変換し直す
+    else if (inp.mouseActive && !s) { const w = game.toWorld(inp.mouseX, inp.mouseY); inp.ax = w.x; inp.ay = w.y; }
   };
 }
