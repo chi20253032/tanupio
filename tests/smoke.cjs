@@ -9,7 +9,8 @@ async function open(browser, viewport = { width: 1280, height: 800 }, extra = {}
   const page = await browser.newPage({ viewport, ...extra });
   page.errors = [];
   page.on('pageerror', e => page.errors.push(e.message));
-  page.on('console', m => { if (m.type() === 'error') page.errors.push(m.text()); });
+  // 外部CDN（3Dエンジン）の読み込み失敗はネットワーク環境次第なので除外
+  page.on('console', m => { if (m.type() === 'error' && !/net::ERR_|Failed to load resource: net/.test(m.text())) page.errors.push(m.text()); });
   await page.goto(URL, { waitUntil: 'domcontentloaded' });
   await page.locator('#menu').waitFor({ state: 'visible' });
   return page;
@@ -84,6 +85,74 @@ const snap = page => page.evaluate(() => window.__NEON_TEST__.snapshot());
     assert.match(await page.locator('#overTitle').textContent(), /GAME OVER/);
     await page.locator('#toMenu').click();
     await page.locator('#menu').waitFor({ state: 'visible' });
+
+    // --- 1.8.3 から移植した機能 ---
+    // 新しい敵：砲台は3方向に撃つ、フェイズストーカーはワープする
+    await page.goto(URL); await page.locator('#menu').waitFor({ state: 'visible' });
+    await page.locator('#survival').click();
+    await page.evaluate(() => { const t = window.__NEON_TEST__; t.manual(true); t.clearEnemies(); const p = t.snapshot(); t.addEnemy('artillery', p.x + 600, p.y); t.step(1 / 60, 160); });
+    assert.ok((await snap(page)).enemyBulletCount >= 3, '砲台型が3方向に撃たない');
+    const warped = await page.evaluate(() => { const t = window.__NEON_TEST__; t.clearEnemies(); const p = t.snapshot(); const id = t.addEnemy('phase-stalker', p.x + 500, p.y); const e = t.game.enemies.find(q => q.id === id); e.cd = 0; t.step(1 / 60, 1); return Math.hypot(e.x - p.x, e.y - p.y); });
+    assert.ok(warped < 200, 'フェイズストーカーがワープしない');
+    // 強化：シールド・プラズマ連鎖・フェイズシフト・EMP
+    for (const n of ['プラズマ連鎖', 'フェイズシフト', 'シールド', 'EMPパルス', '吸収装甲', 'ナノ修復', 'リアクター過給', 'AI支援コア'])
+      assert.ok((await page.evaluate(() => window.__NEON_TEST__.upgradeNames())).includes(n), `強化 ${n} がない`);
+    await page.evaluate(() => { const t = window.__NEON_TEST__; t.applyUpgrade('シールド'); t.hurtLocal(30); });
+    s = await snap(page);
+    assert.equal(s.shield, 0); assert.equal(s.hp, 100, 'シールドが被弾を防がない');
+    const chained = await page.evaluate(() => { const t = window.__NEON_TEST__; t.clearEnemies(); t.applyUpgrade('プラズマ連鎖'); const p = t.snapshot(); const a = t.addEnemy('tank', p.x + 300, p.y), b = t.addEnemy('tank', p.x + 340, p.y + 60); const eb = t.game.enemies.find(e => e.id === b); const hp = eb.hp; t.game.damageEnemy(t.game.enemies.find(e => e.id === a), 10, 'local'); return hp - eb.hp; });
+    assert.ok(chained > 0, 'プラズマ連鎖が発動しない');
+    await page.evaluate(() => { const t = window.__NEON_TEST__; t.clearEnemies(); t.applyUpgrade('EMPパルス'); const p = t.snapshot(); t.addEnemy('chaser', p.x + 380, p.y); t.game.local.novaCd = 0; t.game.input.nova = true; t.step(1 / 60, 2); });
+    assert.equal((await snap(page)).enemies, 0, 'EMPパルスが届かない');
+    // チェックポイント保存と再開
+    await page.evaluate(() => { const t = window.__NEON_TEST__; t.game.score = 4321; t.game.wave = 3; t.saveNow(); });
+    assert.equal((await snap(page)).save?.score, 4321);
+    await page.evaluate(() => window.__NEON_TEST__.manual(false));
+    await page.goto(URL); await page.locator('#menu').waitFor({ state: 'visible' });
+    await page.locator('#resumeRun').waitFor({ state: 'visible' });
+    assert.match(await page.locator('#resumeRun').textContent(), /SURVIVAL.*4321/);
+    await page.locator('#resumeRun').click();
+    s = await snap(page);
+    assert.equal(s.mode, 'survival'); assert.equal(s.score, 4321); assert.equal(s.wave, 3);
+    await page.keyboard.press('Escape'); await page.locator('#quit').click();
+
+    // ボスラッシュ
+    await page.locator('#bossRush').click();
+    await page.evaluate(() => { const t = window.__NEON_TEST__; t.manual(true); t.step(1 / 60, 120); });
+    s = await snap(page);
+    assert.equal(s.mode, 'boss-rush'); assert.ok(s.boss, 'ボスラッシュでボスが出ない');
+    const firstHp = s.boss.maxHp;
+    await page.evaluate(() => { const t = window.__NEON_TEST__; t.game.damageEnemy(t.game.boss, 1e9, 'local'); t.step(1 / 60, 200); });
+    s = await snap(page);
+    assert.equal(s.rush, 1); assert.ok(s.boss && s.boss.maxHp > firstHp, '次のボスが強化されていない');
+    await page.evaluate(() => window.__NEON_TEST__.manual(false));
+    await page.keyboard.press('Escape'); await page.locator('#quit').click();
+
+    // 設定：オートエイム・品質・3D（読み込めない環境では2Dに戻る）
+    await page.locator('#settingsBtn').click();
+    await page.locator('#setAutoAim').click();
+    await page.locator('#setQuality').selectOption('low');
+    assert.equal(await page.locator('#setAutoAim').getAttribute('aria-checked'), 'true');
+    await page.locator('#set3d').click();
+    await page.waitForFunction(() => !/読み込み中/.test(document.getElementById('engineStatus').textContent), null, { timeout: 20000 });
+    assert.match(await page.locator('#engineStatus').textContent(), /3D|2D/);
+    await page.locator('#closeSettings').click();
+    s = await snap(page);
+    assert.equal(s.settings.autoAim, true); assert.equal(s.settings.quality, 'low');
+    await page.evaluate(() => { localStorage.removeItem('neon.settings'); });
+
+    // 年越しイベントとカウントダウン
+    await page.goto(URL + '&season=year-end'); await page.locator('#menu').waitFor({ state: 'visible' });
+    await page.locator('#eventCountdown').waitFor({ state: 'visible' });
+    assert.match(await page.locator('#eventCountdown').textContent(), /新年まで|HAPPY/);
+    await page.goto(URL); await page.locator('#menu').waitFor({ state: 'visible' });
+
+    // ストーリーの物語表示
+    await page.locator('#story').click();
+    assert.equal(await page.locator('#storyRoute span').count(), 8);
+    await page.locator('#stageList button').first().hover();
+    assert.match(await page.locator('#stageLore').textContent(), /避難信号/);
+    await page.locator('.back').first().click();
 
     // --- 季節イベント ---
     await page.goto(URL + '&season=halloween'); await page.locator('#menu').waitFor({ state: 'visible' });
@@ -176,6 +245,12 @@ const snap = page => page.evaluate(() => window.__NEON_TEST__.snapshot());
     assert.ok(Math.abs(ax - remoteX) < 30, `位置同期ずれ ${ax} vs ${remoteX}`);
     await b.evaluate(() => window.__NEON_TEST__.hurtLocal(9999));
     await a.waitForFunction(() => Object.values(window.__NEON_TEST__.snapshot().duel).includes(1), null, { timeout: 5000 }).catch(async e => { console.log(JSON.stringify(await snap(a)), JSON.stringify(await snap(b))); throw e; });
+    // 再戦（再接続なし）
+    await a.evaluate(() => window.__NEON_TEST__.game.finish(true));
+    await a.locator('#retry').waitFor({ state: 'visible' });
+    assert.equal(await a.locator('#retry').textContent(), '再戦');
+    await a.locator('#retry').click();
+    for (const p of [a, b]) await p.waitForFunction(() => { const s = window.__NEON_TEST__.snapshot(); return s.mode === 'online-duel' && s.running && Object.values(s.duel).every(v => v === 0); });
     for (const p of [a, b]) { await p.evaluate(() => window.__NEON_TEST__.game.stop()); await p.goto(URL); await p.locator('#onlineBtn').click(); }
 
     // クイックマッチ協力（2人）
