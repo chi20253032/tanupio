@@ -1,9 +1,9 @@
 // 画面遷移・HUD・オンラインロビー
-import { Game, MODE_NAMES } from './game.js';
-import { STAGES, UPGRADES, ENEMIES, SEASONS, activeSeason, nextSeason } from './data.js';
-import { setupInput } from './input.js';
-import { sfx, isSoundOn, setSound } from './audio.js';
-import { Net } from './net.js';
+import { Game, MODE_NAMES, SAVE_MODES } from './game.js?v=2.2.0';
+import { STAGES, UPGRADES, ENEMIES, SEASONS, activeSeason, nextSeason } from './data.js?v=2.2.0';
+import { setupInput } from './input.js?v=2.2.0';
+import { sfx, isSoundOn, setSound } from './audio.js?v=2.2.0';
+import { Net } from './net.js?v=2.2.0';
 
 const $ = id => document.getElementById(id);
 const TEST = new URLSearchParams(location.search).has('test');
@@ -25,16 +25,16 @@ const game = new Game(canvas, {
 const tickInput = setupInput(game, canvas, togglePause);
 
 // ---------- 画面 ----------
-const screens = ['menu', 'storyMap', 'online', 'levelUp', 'pause', 'over', 'help'];
+const screens = ['menu', 'storyMap', 'online', 'levelUp', 'pause', 'over', 'help', 'settings'];
 function show(id) {
   for (const s of screens) $(s).hidden = s !== id;
   $('hud').hidden = !!id && !['levelUp', 'pause', 'over'].includes(id);
-  if (id === 'menu') { game.stop(); renderBest(); }
+  if (id === 'menu') { game.stop(); renderBest(); renderResume(); }
 }
 function renderBest() {
   const b = store.get('best', { score: 0, wave: 0 });
   const cleared = store.get('story', 0);
-  $('best').textContent = `BEST: WAVE ${b.wave} · ${b.score} pts ・ STORY ${cleared}/${STAGES.length}`;
+  $('best').textContent = `BEST: WAVE ${b.wave} · ${b.score} pts ・ BOSS RUSH ${store.get('rushBest', 0)} ・ STORY ${cleared}/${STAGES.length}`;
   const got = store.get('rewards', []);
   $('rewards').textContent = got.length ? `獲得報酬: ${got.map(id => SEASONS.find(s => s.id === id)?.reward).filter(Boolean).join('・')}` : '';
   renderSeason();
@@ -56,21 +56,61 @@ function renderSeason() {
     banner.classList.add('live');
     document.documentElement.style.setProperty('--season', s.colors[0]);
     $('seasonSub').textContent = `${s.name}限定 · ${s.boss.name}`;
+    $('eventCountdown').hidden = !s.countdown;
   } else {
     const n = nextSeason();
     banner.textContent = `次の季節イベント: ${n.name}（${n.from[0]}/${n.from[1]}〜${n.to[0]}/${n.to[1]} 日本時間）`;
     banner.classList.remove('live');
     document.documentElement.style.removeProperty('--season');
     $('seasonSub').textContent = `次回: ${n.name} ${n.from[0]}/${n.from[1]}〜`;
+    $('eventCountdown').hidden = true;
   }
+  tickCountdown();
 }
 
+// 年越しイベント中は日本時間の新年までカウントダウン
+function tickCountdown() {
+  const el = $('eventCountdown');
+  if (el.hidden) return;
+  const now = Date.now(), d = new Date(now + 9 * 3600e3);
+  const target = Date.UTC(d.getUTCFullYear() + 1, 0, 1) - 9 * 3600e3;
+  const r = Math.max(0, target - now);
+  const hms = [Math.floor(r / 3600e3) % 24, Math.floor(r / 60e3) % 60, Math.floor(r / 1e3) % 60].map(n => String(n).padStart(2, '0')).join(':');
+  el.textContent = r ? `⏳ 新年まで ${hms}` : '🎆 HAPPY NEW YEAR!';
+}
+setInterval(tickCountdown, 1000);
+
+// ---------- セーブ / 再開 ----------
+function saveRun() {
+  const d = game.serialize();
+  if (d) store.set('save', d);
+}
+function renderResume() {
+  const d = store.get('save', null), b = $('resumeRun');
+  b.hidden = !d;
+  if (d) b.textContent = `▶ ${MODE_NAMES[d.mode] || d.mode} を再開 · SCORE ${d.score || 0}`;
+}
+$('resumeRun').onclick = () => {
+  const d = store.get('save', null);
+  if (!d) return;
+  lastMode = d.mode; lastOpts = { stage: d.stage, season: d.season };
+  show(null);
+  game.resize();
+  game.restore(d);
+  sfx('click');
+};
+setInterval(() => { if (game.running && !game.paused) saveRun(); }, 5000);
+addEventListener('pagehide', saveRun);
+
 function startMode(mode, opts = {}) {
+  if (SAVE_MODES.has(mode)) store.set('save', null);
   lastMode = mode; lastOpts = opts;
   show(null);
   game.resize();
   game.start(mode, opts);
   $('modeName').textContent = MODE_NAMES[mode];
+  const lore = mode === 'story' ? STAGES[opts.stage || 0].lore : '';
+  $('hudLore').textContent = lore; $('hudLore').hidden = !lore;
   sfx('click');
 }
 
@@ -123,7 +163,11 @@ function showOver(r) {
   $('overTitle').textContent = r.title;
   $('overSub').textContent = r.sub;
   const online = r.mode?.startsWith('online');
-  $('retry').hidden = online;
+  // オンラインは同じメンバーで再戦（協力はホストのみ開始できる）
+  $('retry').hidden = online && !(net.ws && game.players.length > 1 && (r.mode === 'online-duel' || game.isHost));
+  $('retry').textContent = online ? '再戦' : 'もう一度';
+  store.set('save', null);
+  if (r.mode === 'boss-rush') store.set('rushBest', Math.max(store.get('rushBest', 0), r.rush || 0));
   $('nextStage').hidden = !(r.mode === 'story' && r.win && r.stage < STAGES.length - 1);
   if (r.mode === 'survival') {
     const b = store.get('best', { score: 0, wave: 0 });
@@ -154,27 +198,95 @@ $('seasonalRaid').onclick = () => {
 $('aiCoop').onclick = () => startMode('ai-coop');
 $('aiVersus').onclick = () => startMode('ai-versus');
 $('aiDemo').onclick = () => startMode('demo');
+$('bossRush').onclick = () => startMode('boss-rush');
 $('story').onclick = () => { renderStages(); show('storyMap'); sfx('click'); };
 $('onlineBtn').onclick = () => { show('online'); sfx('click'); };
 $('helpBtn').onclick = () => { $('help').hidden = false; };
 document.querySelector('.back-overlay').onclick = () => { $('help').hidden = true; };
 document.querySelectorAll('.back').forEach(b => b.onclick = () => { leaveOnline(); show('menu'); });
 $('resume').onclick = togglePause;
-$('quit').onclick = () => { leaveOnline(); show('menu'); };
+$('quit').onclick = () => { saveRun(); leaveOnline(); show('menu'); };
 $('toMenu').onclick = () => { leaveOnline(); show('menu'); };
-$('retry').onclick = () => startMode(lastMode, lastOpts);
+$('retry').onclick = () => {
+  if (lastMode?.startsWith('online')) {
+    const roster = game.players.map(p => ({ id: p.id, name: p.name }));
+    net.game({ k: 'start', mode: lastMode, roster, rematch: true });
+    beginOnline(lastMode, roster, lastOpts.isHost);
+    return;
+  }
+  startMode(lastMode, lastOpts);
+};
 $('nextStage').onclick = () => startMode('story', { stage: lastOpts.stage + 1 });
 $('btnPause').onclick = togglePause;
 $('btnDash').addEventListener('pointerdown', e => { e.preventDefault(); game.input.dash = true; });
 $('btnNova').addEventListener('pointerdown', e => { e.preventDefault(); game.input.nova = true; });
 
 const soundBtn = $('soundToggle');
-const syncSound = () => { soundBtn.setAttribute('aria-checked', String(isSoundOn())); soundBtn.textContent = isSoundOn() ? 'SOUND ON' : 'SOUND OFF'; };
+const syncSound = () => {
+  soundBtn.setAttribute('aria-checked', String(isSoundOn())); soundBtn.textContent = isSoundOn() ? 'SOUND ON' : 'SOUND OFF';
+  $('setSound').setAttribute('aria-checked', String(isSoundOn()));
+};
 soundBtn.onclick = () => { setSound(!isSoundOn()); syncSound(); sfx('click'); };
 syncSound();
 
+// ---------- 設定 ----------
+let settingsReturn = 'menu';
+Object.assign(game.settings, store.get('settings', {}));
+function syncSettings() {
+  $('set3d').setAttribute('aria-checked', String(game.settings.graphics3D));
+  $('setAutoAim').setAttribute('aria-checked', String(game.settings.autoAim));
+  $('setQuality').value = game.settings.quality;
+  const online = !!net.ws && net.ws.readyState === 1;
+  $('netDot').classList.toggle('offline', !online);
+  $('netLabel').textContent = online ? `接続中 · ping ${net.ping} ms` : '未接続（オンラインプレイ時に接続）';
+}
+function saveSettings() { store.set('settings', game.settings); syncSettings(); }
+async function apply3D() {
+  const c3 = $('game3d'), status = $('engineStatus');
+  if (!game.settings.graphics3D) {
+    c3.hidden = true; document.body.classList.remove('three');
+    status.textContent = '描画エンジン：2D Canvas';
+    return;
+  }
+  if (!game.r3d) {
+    status.textContent = '3Dエンジンを読み込み中…';
+    try {
+      c3.hidden = false;
+      const { create3D } = await import('./render3d.js?v=2.2.0');
+      // WebGPU が使えない場合は WebGL2 で再試行
+      game.r3d = await create3D(c3).catch(() => create3D(c3, { forceWebGL: true }));
+    } catch (e) {
+      game.settings.graphics3D = false; c3.hidden = true; saveSettings();
+      status.textContent = '3Dを開始できませんでした（2D表示に戻しました）';
+      return;
+    }
+  }
+  if (!game.settings.graphics3D) return;
+  c3.hidden = false; document.body.classList.add('three'); game.r3d.resize();
+  status.textContent = `描画エンジン：Three.js 3D（${game.r3d.backend}）`;
+}
+function openSettings() {
+  settingsReturn = game.running ? 'game' : 'menu';
+  if (game.running && !game.mode?.startsWith('online')) game.paused = true;
+  syncSettings();
+  $('settings').hidden = false;
+}
+$('settingsBtn').onclick = openSettings;
+$('btnSettings').onclick = openSettings;
+$('set3d').onclick = () => { game.settings.graphics3D = !game.settings.graphics3D; saveSettings(); apply3D(); };
+$('setAutoAim').onclick = () => { game.settings.autoAim = !game.settings.autoAim; saveSettings(); };
+$('setQuality').onchange = e => { game.settings.quality = e.target.value; saveSettings(); game.resize(); };
+$('setSound').onclick = () => { setSound(!isSoundOn()); syncSound(); };
+$('closeSettings').onclick = () => {
+  $('settings').hidden = true;
+  if (settingsReturn === 'game' && $('pause').hidden && $('levelUp').hidden) game.paused = false;
+  sfx('click');
+};
+apply3D();
+
 function renderStages() {
   const cleared = store.get('story', 0);
+  $('storyRoute').innerHTML = STAGES.map((_, i) => `<span class="${i < cleared ? 'done' : i === cleared ? 'next' : ''}"></span>`).join('');
   const list = $('stageList');
   list.innerHTML = '';
   STAGES.forEach((s, i) => {
@@ -183,6 +295,8 @@ function renderStages() {
     b.disabled = !TEST && i > cleared;
     b.innerHTML = `<b>STAGE ${i + 1}</b>${s.name}`;
     b.title = s.text;
+    const lore = () => { $('stageLore').textContent = `STAGE ${i + 1} ${s.name}：${s.lore} ${s.text} BOSS: ${s.boss.name}`; };
+    b.onmouseenter = lore; b.onfocus = lore;
     b.onclick = () => { startMode('story', { stage: i }); showBanner(s.text); setTimeout(() => showBanner(`STAGE ${i + 1}: ${s.name}`), 2100); };
     list.appendChild(b);
   });
@@ -204,20 +318,32 @@ async function ensureNet() {
 }
 
 function setLobbyBusy(b) { for (const id of ['quickMatch', 'createRoom', 'joinRoom', 'refreshRooms']) $(id).disabled = b; }
+let lastNetAction = null;
+const netFail = e => { status(e.message); setLobbyBusy(false); $('reconnect').hidden = false; $('cancelMatch').hidden = true; };
+$('cancelMatch').onclick = () => { net.send({ type: 'cancel' }); $('cancelMatch').hidden = true; setLobbyBusy(false); status('検索をキャンセルしました'); };
+$('reconnect').onclick = () => { $('reconnect').hidden = true; net.close(); lastNetAction?.(); };
 
-$('quickMatch').onclick = async () => {
-  try { setLobbyBusy(true); await ensureNet(); net.send({ type: 'join', gameMode: onlineMode(), playerName: myName() }); status(onlineMode() === 'coop' ? '協力相手を探しています…' : '対戦相手を探しています…'); }
-  catch (e) { status(e.message); setLobbyBusy(false); }
-};
+$('quickMatch').onclick = lastQuick;
+async function lastQuick() {
+  lastNetAction = lastQuick;
+  try {
+    setLobbyBusy(true); await ensureNet();
+    net.send({ type: 'join', gameMode: onlineMode(), playerName: myName() });
+    status(onlineMode() === 'coop' ? '協力相手を探しています…' : '対戦相手を探しています…');
+    $('cancelMatch').hidden = false;
+  } catch (e) { netFail(e); }
+}
 $('createRoom').onclick = async () => {
+  lastNetAction = () => $('createRoom').click();
   try { setLobbyBusy(true); await ensureNet(); net.send({ type: 'create-room', gameMode: onlineMode(), playerName: myName(), name: `${myName()} のルーム` }); }
-  catch (e) { status(e.message); setLobbyBusy(false); }
+  catch (e) { netFail(e); }
 };
 $('joinRoom').onclick = async () => {
   const code = $('joinCode').value.trim().toUpperCase();
   if (!code) { status('招待コードを入力してください'); return; }
+  lastNetAction = () => $('joinRoom').click();
   try { setLobbyBusy(true); await ensureNet(); net.send({ type: 'join-room', code, playerName: myName() }); }
-  catch (e) { status(e.message); setLobbyBusy(false); }
+  catch (e) { netFail(e); }
 };
 $('refreshRooms').onclick = async () => {
   try { await ensureNet(); net.send({ type: 'list-rooms' }); } catch (e) { status(e.message); }
@@ -245,6 +371,7 @@ function renderRoom() {
 
 function beginOnline(mode, roster, isHost) {
   startMode(mode, { roster, net, isHost, selfId: net.playerId });
+  $('reconnect').hidden = true; $('cancelMatch').hidden = true;
 }
 
 function leaveOnline() {
@@ -257,6 +384,7 @@ function leaveOnline() {
 net.on('queued', () => status('対戦相手を探しています…'))
   .on('matched', m => {
     status('マッチしました！');
+    $('cancelMatch').hidden = true;
     room = null;
     const me = { id: m.playerId, name: myName() };
     const opp = m.opponent || { id: 'opponent', name: 'RIVAL' };
@@ -285,10 +413,17 @@ net.on('queued', () => status('対戦相手を探しています…'))
   .on('game-data', m => {
     const d = m.data;
     if (!d || typeof d !== 'object') return;
-    if (d.k === 'start' && Array.isArray(d.roster)) { beginOnline(d.mode, d.roster, false); return; }
+    if (d.k === 'start' && Array.isArray(d.roster)) {
+      // 再戦：対戦はどちらからでも開始でき、ホスト役は最初の並び順で決まる
+      const isHost = d.rematch && d.mode === 'online-duel' ? d.roster[0].id === net.playerId : false;
+      $('over').hidden = true;
+      beginOnline(d.mode, d.roster, isHost);
+      return;
+    }
     game.onNet(d);
   })
-  .on('close', () => { if (game.running && game.mode?.startsWith('online')) { game.stop(); showOver({ title: 'DISCONNECTED', sub: 'サーバーとの接続が切れました', mode: 'online' }); } room = null; renderRoom(); setLobbyBusy(false); });
+  .on('ping', () => { if (!$('settings').hidden) syncSettings(); })
+  .on('close', () => { $('cancelMatch').hidden = true; if (!game.running && !$('online').hidden) { $('reconnect').hidden = false; status('接続が切断されました'); } if (game.running && game.mode?.startsWith('online')) { game.stop(); showOver({ title: 'DISCONNECTED', sub: 'サーバーとの接続が切れました', mode: 'online' }); } room = null; renderRoom(); setLobbyBusy(false); });
 
 // ---------- ループ ----------
 addEventListener('resize', () => game.resize());
@@ -319,7 +454,8 @@ if (TEST) {
         bullets: game.bullets.length, enemyBulletCount: game.ebullets.length, x: p?.x, y: p?.y, hp: p?.hp, level: p?.level,
         players: game.players.map(q => ({ id: q.id, ctrl: q.ctrl, alive: q.alive })), kills: game.kills, wave: game.wave, score: game.score,
         autoFire: !!p?.st.auto, season: game.season?.id || null, rewards: store.get('rewards', []), boss: game.boss ? { name: game.boss.name, hp: game.boss.hp, maxHp: game.boss.maxHp, type: game.boss.type } : null,
-        duel: game.duel ? { ...game.duel.scores } : null, result: game.result,
+        duel: game.duel ? { ...game.duel.scores } : null, result: game.result, rush: game.rushCount, shield: p?.shield, st: p ? { ...p.st } : null,
+        save: store.get('save', null), settings: { ...game.settings },
       };
     },
     manual: on => { manual = on; },
@@ -334,5 +470,6 @@ if (TEST) {
     killAll: () => { for (const e of [...game.enemies]) game.damageEnemy(e, 1e9, 'local'); },
     hurtLocal: dmg => { game.godMode = false; game.hurtPlayer(game.local, dmg, 0, 0); game.godMode = true; },
     gainXp: v => game.gainXp(v),
+    saveNow: () => saveRun(),
   };
 }

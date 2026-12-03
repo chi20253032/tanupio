@@ -126,3 +126,30 @@ h2 { margin: 0 0 16px; letter-spacing: .1em; color: var(--cyan); text-shadow: 0 
   .hud-center { grid-column: 1 / -1; grid-row: 2; }
   .stat { flex-basis: 130px; }
 }
+
+#game3d { position: fixed; inset: 0; width: 100vw; height: 100vh; height: 100dvh; display: block; }
+body.three #game { background: transparent; }
+.hud-lore { color: var(--dim); font-size: .75em; max-width: 34ch; margin-top: 4px; }
+.event-countdown { margin: -8px 0 14px; font-size: clamp(18px, 4vw, 26px); font-weight: 900; letter-spacing: .08em; color: var(--season, var(--yellow)); text-shadow: 0 0 16px currentColor; font-variant-numeric: tabular-nums; }
+.resume { width: 100%; margin-bottom: 10px; border-color: var(--green); color: var(--green); }
+.story-route { display: flex; align-items: center; justify-content: space-between; margin: 0 6px 14px; position: relative; }
+.story-route::before { content: ''; position: absolute; left: 0; right: 0; top: 50%; height: 3px; background: #26405c; }
+.story-route span { position: relative; width: 12px; height: 12px; border-radius: 50%; background: #42536e; }
+.story-route span.done { background: var(--cyan); box-shadow: 0 0 8px var(--cyan); }
+.story-route span.next { background: var(--pink); box-shadow: 0 0 12px var(--pink); animation: pulse 1.2s infinite; }
+@keyframes pulse { 50% { transform: scale(1.5); } }
+.stage-lore { color: var(--dim); min-height: 3em; font-size: .9em; }
+.settings-panel { text-align: left; }
+.settings-panel h2 { text-align: center; }
+.option { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 4px; border-bottom: 1px solid rgba(255,255,255,.06); }
+.option b { display: block; }
+.option small { color: var(--dim); font-size: .8em; }
+.switch { width: 54px; height: 30px; padding: 0; border-radius: 15px; position: relative; flex: none; }
+.switch i { position: absolute; top: 4px; left: 4px; width: 20px; height: 20px; border-radius: 50%; background: var(--dim); transition: left .15s, background .15s; }
+.switch[aria-checked="true"] { background: rgba(76, 201, 240, .3); border-color: var(--cyan); }
+.switch[aria-checked="true"] i { left: 28px; background: var(--cyan); }
+select { font: inherit; color: var(--text); background: rgba(0,0,0,.4); border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; }
+.engine-status { color: var(--cyan); font-size: .8em; margin: 2px 4px 6px; }
+.net-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--green); box-shadow: 0 0 10px var(--green); flex: none; }
+.net-dot.offline { background: var(--red); box-shadow: 0 0 10px var(--red); }
+#closeSettings { width: 100%; margin-top: 14px; }

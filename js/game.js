@@ -1,7 +1,7 @@
 // ゲーム本体：シミュレーションと描画
-import { W, H, VIEW, SEASONS, ENEMIES, UPGRADES, STAGES, HIDDEN_BOSS, PLAYER_COLORS } from './data.js';
-import { sfx } from './audio.js';
-import { aiControl } from './ai.js';
+import { W, H, VIEW, SEASONS, RUSH_BOSSES, ENEMIES, UPGRADES, STAGES, HIDDEN_BOSS, PLAYER_COLORS } from './data.js?v=2.2.0';
+import { sfx } from './audio.js?v=2.2.0';
+import { aiControl } from './ai.js?v=2.2.0';
 
 const rand = (a, b) => a + Math.random() * (b - a);
 const pick = arr => arr[Math.floor(Math.random() * arr.length)];
@@ -9,10 +9,12 @@ const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const d2 = (a, b) => (a.x - b.x) ** 2 + (a.y - b.y) ** 2;
 
 export const MODE_NAMES = {
-  survival: 'SURVIVAL', seasonal: 'SEASONAL RAID', story: 'STORY', demo: 'AI DEMO', 'ai-coop': 'AI CO-OP',
+  survival: 'SURVIVAL', 'boss-rush': 'BOSS RUSH', seasonal: 'SEASONAL RAID', story: 'STORY', demo: 'AI DEMO', 'ai-coop': 'AI CO-OP',
   'ai-versus': 'AI VERSUS', 'online-coop': 'ONLINE CO-OP', 'online-duel': 'ONLINE DUEL',
 };
 const DUEL_MODES = new Set(['ai-versus', 'online-duel']);
+// セーブ（チェックポイント）対象のモード
+export const SAVE_MODES = new Set(['survival', 'story', 'seasonal', 'boss-rush', 'ai-coop']);
 const ROUNDS_TO_WIN = 3;
 
 let uid = 1;
@@ -20,10 +22,11 @@ let uid = 1;
 function makePlayer({ id, name, ctrl, color, x, y }) {
   return {
     id, name, ctrl, color, x, y, vx: 0, vy: 0, r: 16, angle: 0,
-    hp: 100, maxHp: 100, alive: true, inv: 0, fireCd: 0, dashCd: 0, dashT: 0, novaCd: 0,
+    hp: 100, maxHp: 100, alive: true, inv: 0, fireCd: 0, dashCd: 0, dashT: 0, novaCd: 0, shield: 0, supportCd: 3,
     level: 1, xp: 0, xpNext: 5, ups: {},
     st: { dmg: 10, rate: 6, multi: 1, pierce: 0, speed: 260, regen: 0, magnet: 90, dashCd: 1.6, crit: 0.05,
-          bspeed: 720, bsize: 1, novaCd: 9, novaDmg: 60, auto: false },
+          bspeed: 720, bsize: 1, novaCd: 9, novaDmg: 60, auto: false,
+          chain: 0, phase: 0, emp: 0, vamp: 0, aiSupport: 0 },
     // リモート補間用
     tx: x, ty: y,
   };
@@ -38,6 +41,9 @@ export class Game {
     this.running = false;
     this.paused = false;
     this.shake = 0;
+    // 設定：auto-aim（向いている方向の敵をロック）、描画品質、3D表示
+    this.settings = { autoAim: false, quality: 'balanced', graphics3D: false };
+    this.r3d = null;
     this.stars = Array.from({ length: 90 }, () => ({ x: Math.random() * W, y: Math.random() * H, s: Math.random() * 1.6 + 0.3 }));
     this.reset();
   }
@@ -51,6 +57,7 @@ export class Game {
     this.pendingLevels = 0; this.over = false; this.result = null;
     this.duel = null; this.net = null; this.isHost = true; this.xpPool = 0; this.xpSeen = 0;
     this.netTimer = 0; this.snapTimer = 0;
+    this.zaps = []; this.rushCount = 0; this.rushDelay = 0;
   }
 
   // ---------- 開始 ----------
@@ -86,6 +93,9 @@ export class Game {
       this.banner('ROUND 1');
     } else if (mode === 'story') {
       this.banner(`STAGE ${this.stageIndex + 1}: ${this.stage.name}`);
+    } else if (mode === 'boss-rush') {
+      this.rushDelay = 1.5;
+      this.banner('BOSS RUSH · SURVIVE THE GAUNTLET');
     } else {
       this.nextWave();
     }
@@ -140,7 +150,10 @@ export class Game {
     if (w >= 3) mix.push('splitter');
     if (w >= 4) mix.push('sniper');
     if (w >= 6) mix.push('tank');
+    if (w >= 5) mix.push('artillery');
+    if (w >= 7) mix.push('phase-stalker');
     if (this.season) return this.season.mix;
+    if (this.mode === 'boss-rush') return ['chaser', 'runner', 'sniper'];
     return mix;
   }
 
@@ -203,6 +216,20 @@ export class Game {
       }
       return;
     }
+    if (this.mode === 'boss-rush') {
+      if (!this.boss) {
+        this.rushDelay -= dt;
+        if (this.rushDelay <= 0) {
+          const n = this.rushCount, def = RUSH_BOSSES[n % RUSH_BOSSES.length];
+          const loop = Math.floor(n / RUSH_BOSSES.length);
+          this.spawnBoss({ ...def, name: def.name + (loop ? ` +${loop}` : ''), hp: Math.round(900 * 1.35 ** n) }, 'boss');
+        }
+      } else {
+        this.spawnTimer -= dt;
+        if (this.spawnTimer <= 0 && this.enemies.length < 6) { this.spawnTimer = 2.5; this.spawnEnemy(pick(this.enemyMix())); }
+      }
+      return;
+    }
     if (this.season && !this.bossSpawned && this.stageKills >= this.season.kills) {
       this.bossSpawned = true;
       this.spawnBoss(this.season.boss, 'seasonal-boss');
@@ -260,7 +287,11 @@ export class Game {
       if (p.st.auto) {
         const t = this.threatTarget(p);
         if (t) { ax = t.x; ay = t.y; fire = true; }
+      } else if (this.settings.autoAim && this.hasEnemies) {
+        const t = this.coneTarget(p, Math.atan2(ay - p.y, ax - p.x));
+        if (t) { ax = t.x; ay = t.y; }
       }
+      p.lock = this.settings.autoAim && !p.st.auto ? this.coneTarget(p, Math.atan2(ay - p.y, ax - p.x)) : null;
     } else {
       const c = aiControl(this, p, dt);
       mx = c.mx; my = c.my; ax = c.ax; ay = c.ay; fire = c.fire; dash = c.dash; nova = c.nova;
@@ -287,6 +318,17 @@ export class Game {
     if (p.st.regen) p.hp = Math.min(p.maxHp, p.hp + p.st.regen * dt);
 
     if (fire && p.fireCd <= 0) this.fire(p);
+    // AI CO-OP の味方AIは定期的にプレイヤーを回復（AI支援コアで強化）
+    if (p.ctrl === 'ai' && this.mode === 'ai-coop' && this.local?.alive) {
+      const lv = this.local.st.aiSupport;
+      p.supportCd -= dt;
+      if (p.supportCd <= 0) {
+        p.supportCd = Math.max(1.35, 3.2 - lv * 0.3) * (lv ? 1 : 2.5);
+        const me = this.local;
+        me.hp = Math.min(me.maxHp, me.hp + 9 + lv * 5);
+        this.burst(me.x, me.y, '#8affb6', 7, 120);
+      }
+    }
     if (nova && p.novaCd <= 0) this.nova(p);
   }
 
@@ -330,6 +372,12 @@ export class Game {
   applyNova(owner, x, y, dmg) {
     this.ebullets = this.ebullets.filter(b => (b.x - x) ** 2 + (b.y - y) ** 2 > 260 ** 2);
     if (this.isGuest) return;
+    const op = this.players.find(p => p.id === owner);
+    if (op?.st.emp && this.hasEnemies) {
+      // EMPパルス：画面内の全敵にダメージ
+      this.rings.push({ x, y, r: 10, max: VIEW * 0.8, color: '#b78aff', life: 0.45 });
+      for (const e of [...this.enemies]) if (Math.hypot(e.x - x, e.y - y) < VIEW * 0.8) this.damageEnemy(e, 130 * op.st.emp, owner);
+    }
     if (this.hasEnemies) {
       for (const e of this.enemies) {
         const dd = Math.hypot(e.x - x, e.y - y);
@@ -369,6 +417,27 @@ export class Game {
           this.enemyShot(e.x, e.y, a, 420, e.dmg);
           sfx('eshot');
         }
+      } else if (e.type === 'artillery') {
+        if (dist < 380) { dx = -dx; dy = -dy; } else if (dist < 520) { dx *= 0.1; dy *= 0.1; }
+        e.cd -= dt;
+        if (e.cd <= 0 && dist < 950) {
+          e.cd = 2.2;
+          const a = Math.atan2(tgt.y - e.y, tgt.x - e.x);
+          for (let k = -1; k <= 1; k++) this.enemyShot(e.x, e.y, a + k * 0.22, 220, e.dmg, 6);
+          sfx('eshot');
+        }
+      } else if (e.type === 'phase-stalker') {
+        e.cd -= dt;
+        if (e.cd <= 0 && dist < 900 && tgt.r) {
+          // 標的の背後へワープ
+          e.cd = 3.4;
+          this.burst(e.x, e.y, e.color, 8, 140);
+          const back = Math.atan2(e.y - tgt.y, e.x - tgt.x) + Math.PI + rand(-0.6, 0.6);
+          e.x = clamp(tgt.x + Math.cos(back) * 145, 20, W - 20); e.y = clamp(tgt.y + Math.sin(back) * 145, 20, H - 20);
+          this.burst(e.x, e.y, e.color, 8, 140);
+          continue;
+        }
+        dx *= 0.7; dy *= 0.7;
       } else if (e.type === 'runner') {
         const wob = Math.sin(e.t * 6) * 0.5; const t = dx; dx += -dy * wob; dy += t * wob;
       }
@@ -467,15 +536,27 @@ export class Game {
     this.ebullets = this.ebullets.filter(b => b.life > 0);
   }
 
-  damageEnemy(e, dmg, owner, crit) {
+  damageEnemy(e, dmg, owner, crit, chained = false) {
     if (e.hp <= 0) return;
     e.hp -= dmg; e.flash = 0.08;
     if (crit || e.boss) this.texts.push({ x: e.x + rand(-10, 10), y: e.y - e.r, text: Math.round(dmg) + (crit ? '!' : ''), life: 0.6, color: crit ? '#ffe66d' : '#fff' });
     sfx('hit');
     if (e.hp <= 0) this.killEnemy(e, owner);
+    // プラズマ連鎖（連鎖ダメージ自体は連鎖しない）
+    const op = chained ? null : this.players.find(p => p.id === owner);
+    if (op?.st.chain) {
+      let best = null, bd = 160 * 160;
+      for (const o of this.enemies) { if (o === e || o.hp <= 0) continue; const v = d2(o, e); if (v < bd) { bd = v; best = o; } }
+      if (best) {
+        this.zaps.push({ x1: e.x, y1: e.y, x2: best.x, y2: best.y, life: 0.15 });
+        this.damageEnemy(best, dmg * 0.35 * op.st.chain, owner, false, true);
+      }
+    }
   }
 
   killEnemy(e, owner) {
+    const killer = this.players.find(p => p.id === owner && p.ctrl !== 'remote');
+    if (killer?.alive && killer.st.vamp && Math.random() < killer.st.vamp) killer.hp = Math.min(killer.maxHp, killer.hp + 5);
     this.kills++; this.stageKills++;
     this.score += e.score;
     this.burst(e.x, e.y, e.color, e.boss ? 60 : 16, e.boss ? 420 : 220);
@@ -490,6 +571,11 @@ export class Game {
       this.shake = 20;
       if (this.boss === e) this.boss = null;
       if (this.mode === 'story' || (this.season && e.type === 'seasonal-boss')) { this.ebullets = []; this.finish(true); }
+      else if (this.mode === 'boss-rush') {
+        this.rushCount++; this.rushDelay = 2.5; this.score += 2000 * this.rushCount;
+        for (const p of this.players) if (p.alive && p.ctrl !== 'remote') p.hp = Math.min(p.maxHp, p.hp + p.maxHp * 0.25);
+        this.banner(`BOSS ${this.rushCount} DOWN!`);
+      }
       else this.score += 2000;
     }
   }
@@ -497,7 +583,13 @@ export class Game {
   hurtPlayer(p, dmg, sx, sy) {
     if (p.inv > 0 || !p.alive) return;
     if (this.godMode && p.ctrl === 'local') return;
-    p.hp -= dmg; p.inv = 0.6;
+    if (p.shield > 0) {
+      p.shield--; p.inv = 1.2;
+      this.rings.push({ x: p.x, y: p.y, r: 10, max: 60, color: '#65f4ff', life: 0.3 });
+      if (p.ctrl === 'local') this.banner('SHIELD!');
+      return;
+    }
+    p.hp -= dmg; p.inv = 0.6 * (1 + p.st.phase);
     this.burst(p.x, p.y, '#ff4d6d', 8, 160);
     if (p.ctrl === 'local') { sfx('hurt'); this.shake = Math.max(this.shake, 7); this.hooks.onHurt?.(); }
     if (p.hp <= 0) {
@@ -562,6 +654,7 @@ export class Game {
       lead.xp -= lead.xpNext; lead.level++; lead.xpNext = Math.round(5 + lead.level * 3.2 + lead.level ** 1.5);
       for (const p of this.players) if (p !== lead && p.ctrl === 'ai') { this.applyUpgradeTo(p, pick(this.choicesFor(p, 1))); p.level = lead.level; }
       sfx('level');
+      lead.hp = Math.min(lead.maxHp, lead.hp + Math.max(12, lead.maxHp * 0.12)); // レベルアップで少し回復
       if (lead.ctrl === 'ai') this.applyUpgradeTo(lead, pick(this.choicesFor(lead, 3)));
       else this.pendingLevels++;
     }
@@ -569,8 +662,13 @@ export class Game {
   }
 
   choicesFor(p, n) {
-    const pool = UPGRADES.filter(u => !u.max || (p.ups[u.id] || 0) < u.max);
+    const pool = UPGRADES.filter(u => (!u.max || (p.ups[u.id] || 0) < u.max) && (!u.coop || this.mode === 'ai-coop'));
     const out = [];
+    // 最初のレベルアップではオートファイアを必ず候補に出す
+    if (p.ctrl === 'local' && !p.st.auto && !p.autoOffered && n > 1) {
+      p.autoOffered = true;
+      out.push(pool.splice(pool.findIndex(u => u.id === 'auto'), 1)[0]);
+    }
     while (out.length < n && pool.length) out.push(pool.splice(Math.floor(Math.random() * pool.length), 1)[0]);
     return out;
   }
@@ -594,6 +692,7 @@ export class Game {
     if (!up) return;
     up.apply(p);
     p.ups[up.id] = (p.ups[up.id] || 0) + 1;
+    if (up.id === 'aisupport') for (const o of this.players) if (o.ctrl === 'ai') o.st.dmg *= 1.25;
   }
 
   // ---------- 終了判定 ----------
@@ -616,12 +715,14 @@ export class Game {
     } else if (this.season) {
       title = win ? 'SEASON CLEAR' : 'GAME OVER';
       sub = win ? `${this.season.boss.name} を討伐！ 報酬「${this.season.reward}」を獲得` : `${this.season.title} · 撃破 ${this.kills}`;
+    } else if (this.mode === 'boss-rush') {
+      title = 'GAME OVER'; sub = `ボス撃破 ${this.rushCount} · スコア ${this.score}`;
     } else {
       title = 'GAME OVER'; sub = `WAVE ${this.wave} · 撃破 ${this.kills} · スコア ${this.score}`;
     }
     sfx(win ? 'win' : 'lose');
     if (this.mode === 'online-coop' && this.isHost) this.send({ k: 'over', title, sub });
-    this.result = { win, title, sub, mode: this.mode, score: this.score, wave: this.wave, stage: this.stageIndex, season: this.season?.id };
+    this.result = { win, title, sub, mode: this.mode, score: this.score, wave: this.wave, stage: this.stageIndex, season: this.season?.id, rush: this.rushCount };
     this.hooks.onOver?.(this.result);
   }
 
@@ -705,8 +806,50 @@ export class Game {
   }
 
   // ---------- エフェクト ----------
+  // オートエイム：照準方向 ±75° 以内で最も近い敵
+  coneTarget(p, facing) {
+    let best = null, bd = 650;
+    for (const e of this.enemies) {
+      const dx = e.x - p.x, dy = e.y - p.y, d = Math.hypot(dx, dy);
+      if (d > bd) continue;
+      const delta = Math.atan2(Math.sin(Math.atan2(dy, dx) - facing), Math.cos(Math.atan2(dy, dx) - facing));
+      if (Math.abs(delta) < Math.PI * 0.42) { bd = d; best = e; }
+    }
+    return best;
+  }
+
+  // ---------- セーブ / 再開 ----------
+  serialize() {
+    if (!this.running || this.over || !SAVE_MODES.has(this.mode)) return null;
+    const keep = ['id', 'x', 'y', 'angle', 'hp', 'maxHp', 'alive', 'level', 'xp', 'xpNext', 'ups', 'st', 'shield', 'autoOffered'];
+    return {
+      v: 1, mode: this.mode, stage: this.stageIndex, season: this.season?.id, savedAt: Date.now(),
+      score: this.score, kills: this.kills, wave: this.wave, stageKills: this.stageKills, bossSpawned: this.bossSpawned,
+      rushCount: this.rushCount, hiddenBossDone: this.hiddenBossDone, spawnLeft: this.spawnLeft, time: this.time,
+      players: this.players.map(p => Object.fromEntries(keep.map(k => [k, p[k]]))),
+      enemies: this.enemies.map(e => ({ ...e })), gems: this.gems.map(g => ({ ...g })),
+    };
+  }
+
+  restore(d) {
+    this.start(d.mode, { stage: d.stage, season: d.season });
+    for (const k of ['score', 'kills', 'wave', 'stageKills', 'bossSpawned', 'rushCount', 'hiddenBossDone', 'spawnLeft', 'time']) if (d[k] !== undefined) this[k] = d[k];
+    for (const sp of d.players || []) {
+      const p = this.players.find(q => q.id === sp.id);
+      if (p) Object.assign(p, sp, { tx: sp.x, ty: sp.y, inv: 1.5 });
+    }
+    this.enemies = d.enemies || [];
+    this.gems = d.gems || [];
+    this.boss = this.enemies.find(e => e.boss) || null;
+    uid = Math.max(uid, ...this.enemies.map(e => e.id + 1));
+    this.waveDelay = 0; this.rushDelay = this.boss ? 0 : 1.5;
+    this.resize();
+    this.banner('RESUME');
+  }
+
   burst(x, y, color, n, sp) {
     if (this.parts.length > 900) return;
+    if (this.settings.quality === 'low') n = Math.ceil(n / 2);
     for (let i = 0; i < n; i++) {
       const a = Math.random() * Math.PI * 2, s = rand(0.2, 1) * sp;
       this.parts.push({ x, y, vx: Math.cos(a) * s, vy: Math.sin(a) * s, life: rand(0.3, 0.7), max: 0.7, color, size: rand(1.5, 3.5) });
@@ -719,6 +862,8 @@ export class Game {
     for (const t of this.texts) { t.y -= 40 * dt; t.life -= dt; }
     this.texts = this.texts.filter(t => t.life > 0);
     for (const r of this.rings) { r.life -= dt; r.r += (r.max - r.r) * Math.min(1, dt * 12); }
+    for (const z of this.zaps) z.life -= dt;
+    this.zaps = this.zaps.filter(z => z.life > 0);
     this.rings = this.rings.filter(r => r.life > 0);
     this.shake = Math.max(0, this.shake - dt * 40);
   }
@@ -729,6 +874,7 @@ export class Game {
     if (this.duel) label = `ROUND ${this.duel.round} · ${this.players.map(q => `${q.name} ${this.duel.scores[q.id] ?? 0}`).join(' / ')}`;
     else if (this.mode === 'story') label = this.bossSpawned ? `STAGE ${this.stageIndex + 1} · BOSS` : `STAGE ${this.stageIndex + 1} · ${Math.min(this.stageKills, this.stage.kills)}/${this.stage.kills}`;
     else if (this.season) label = this.bossSpawned ? `${this.season.title} · BOSS` : `${this.season.title} · ${Math.min(this.stageKills, this.season.kills)}/${this.season.kills}`;
+    else if (this.mode === 'boss-rush') label = `BOSS RUSH · 撃破 ${this.rushCount}`;
     else label = `WAVE ${this.wave}`;
     return {
       mode: MODE_NAMES[this.mode], label, score: this.score, kills: this.kills,
@@ -742,7 +888,9 @@ export class Game {
 
   // ---------- 描画 ----------
   resize() {
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const q = this.settings.quality;
+    const dpr = Math.min(window.devicePixelRatio || 1, q === 'high' ? 2 : q === 'low' ? 1 : 1.5);
+    this.r3d?.resize();
     const c = this.canvas;
     c.width = Math.floor(c.clientWidth * dpr); c.height = Math.floor(c.clientHeight * dpr);
     // スマホなど小さい画面では少しズームイン
@@ -779,6 +927,14 @@ export class Game {
     this.updateCamera(Math.min(0.05, (now - (this.lastRender || now)) / 1000));
     this.lastRender = now;
     c.setTransform(1, 0, 0, 1, 0, 0);
+    if (this.r3d && this.settings.graphics3D) {
+      // 3D 表示中は 2D キャンバスは透明にしてミニマップ等だけ重ねる
+      c.clearRect(0, 0, cv.width, cv.height);
+      this.r3d.render(this);
+      this.drawOffscreen(c);
+      if (this.running || this.over) this.drawMinimap(c);
+      return;
+    }
     c.fillStyle = '#05060f'; c.fillRect(0, 0, cv.width, cv.height);
     const sx = this.shake ? rand(-this.shake, this.shake) : 0, sy = this.shake ? rand(-this.shake, this.shake) : 0;
     c.setTransform(this.scale, 0, 0, this.scale, this.ox + sx * this.scale, this.oy + sy * this.scale);
@@ -805,6 +961,11 @@ export class Game {
     }
     for (const q of this.parts) { c.globalAlpha = Math.max(0, q.life / q.max); c.fillStyle = q.color; c.fillRect(q.x - q.size / 2, q.y - q.size / 2, q.size, q.size); }
     c.globalAlpha = 1;
+    c.strokeStyle = '#b8f2ff'; c.lineWidth = 3;
+    for (const z of this.zaps) {
+      c.globalAlpha = z.life / 0.15; c.beginPath(); c.moveTo(z.x1, z.y1);
+      c.lineTo((z.x1 + z.x2) / 2 + rand(-12, 12), (z.y1 + z.y2) / 2 + rand(-12, 12)); c.lineTo(z.x2, z.y2); c.stroke();
+    }
     for (const r of this.rings) { c.globalAlpha = r.life / 0.45; c.strokeStyle = r.color; c.lineWidth = 6; c.beginPath(); c.arc(r.x, r.y, r.r, 0, Math.PI * 2); c.stroke(); }
     c.globalAlpha = 1;
     c.globalCompositeOperation = 'source-over';
@@ -878,12 +1039,14 @@ export class Game {
     }
     if (p.inv > 0 && Math.floor(this.time * 20) % 2) c.globalAlpha = 0.4;
     c.save(); c.translate(p.x, p.y); c.rotate(p.angle);
-    c.shadowColor = p.color; c.shadowBlur = 18;
+    c.shadowColor = p.color; c.shadowBlur = this.settings.quality === 'low' ? 0 : 18;
     c.fillStyle = p.color;
     c.beginPath(); c.moveTo(22, 0); c.lineTo(-14, -14); c.lineTo(-7, 0); c.lineTo(-14, 14); c.closePath(); c.fill();
     c.shadowBlur = 0;
     c.fillStyle = '#fff'; c.beginPath(); c.arc(2, 0, 4, 0, Math.PI * 2); c.fill();
     c.restore();
+    if (p.lock && p.ctrl === 'local') { c.strokeStyle = 'rgba(255,230,109,.8)'; c.lineWidth = 2; c.beginPath(); c.arc(p.lock.x, p.lock.y, p.lock.r + 10, 0, Math.PI * 2); c.stroke(); }
+    if (p.shield > 0) { c.strokeStyle = 'rgba(101,244,255,.7)'; c.lineWidth = 2; c.beginPath(); c.arc(p.x, p.y, p.r + 8, 0, Math.PI * 2); c.stroke(); }
     c.globalAlpha = 1;
     if (this.players.length > 1 || p.ctrl !== 'local') {
       c.font = '12px system-ui, sans-serif'; c.textAlign = 'center'; c.fillStyle = p.color;
@@ -897,7 +1060,7 @@ export class Game {
     c.save(); c.translate(e.x, e.y);
     const col = e.flash > 0 ? '#ffffff' : e.color;
     c.strokeStyle = col; c.fillStyle = col + '33'; c.lineWidth = e.boss ? 4 : 2.5;
-    c.shadowColor = e.color; c.shadowBlur = e.boss ? 30 : 12;
+    c.shadowColor = e.color; c.shadowBlur = this.settings.quality === 'low' ? 0 : e.boss ? 30 : 12;
     c.beginPath();
     const t = e.t || 0;
     if (e.boss) {
@@ -912,6 +1075,18 @@ export class Game {
     } else if (e.type === 'sniper') {
       for (let k = 0; k < 6; k++) { const a = k / 6 * Math.PI * 2; c.lineTo(Math.cos(a) * e.r, Math.sin(a) * e.r); }
       c.closePath(); c.fill(); c.stroke(); c.beginPath(); c.arc(0, 0, 3, 0, Math.PI * 2); c.fillStyle = col; c.fill();
+    } else if (e.type === 'artillery') {
+      c.rotate(Math.atan2(this.camY - e.y, this.camX - e.x));
+      c.moveTo(e.r, 0); c.lineTo(-e.r * 0.8, e.r); c.lineTo(-e.r * 0.4, 0); c.lineTo(-e.r * 0.8, -e.r); c.closePath(); c.fill(); c.stroke();
+      c.beginPath(); c.arc(0, 0, e.r * 0.35, 0, Math.PI * 2); c.stroke();
+    } else if (e.type === 'phase-stalker') {
+      c.globalAlpha = 0.55 + Math.sin(t * 9) * 0.35;
+      c.moveTo(0, -e.r * 1.3); c.lineTo(e.r, 0); c.lineTo(0, e.r * 1.3); c.lineTo(-e.r, 0); c.closePath(); c.fill(); c.stroke();
+      c.globalAlpha = 1;
+    } else if (e.type === 'minion') {
+      c.rotate(t);
+      for (let k = 0; k < 10; k++) { const a = k / 10 * Math.PI * 2, rr = k % 2 ? e.r * 0.5 : e.r * 1.1; c.lineTo(Math.cos(a) * rr, Math.sin(a) * rr); }
+      c.closePath(); c.fill(); c.stroke();
     } else if (e.type === 'splitter') {
       c.rotate(t * 2); for (let k = 0; k < 4; k++) { const a = k / 4 * Math.PI * 2; c.lineTo(Math.cos(a) * e.r, Math.sin(a) * e.r); }
       c.closePath(); c.fill(); c.stroke();
