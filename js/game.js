@@ -1,7 +1,7 @@
 // ゲーム本体：シミュレーションと描画
-import { W, H, VIEW, SEASONS, ENEMIES, UPGRADES, STAGES, HIDDEN_BOSS, PLAYER_COLORS } from './data.js';
-import { sfx } from './audio.js';
-import { aiControl } from './ai.js';
+import { W, H, VIEW, SEASONS, ENEMIES, UPGRADES, STAGES, HIDDEN_BOSS, PLAYER_COLORS } from './data.js?v=2.1.1';
+import { sfx } from './audio.js?v=2.1.1';
+import { aiControl } from './ai.js?v=2.1.1';
 
 const rand = (a, b) => a + Math.random() * (b - a);
 const pick = arr => arr[Math.floor(Math.random() * arr.length)];

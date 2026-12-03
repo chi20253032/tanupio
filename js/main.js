@@ -1,9 +1,9 @@
 // 画面遷移・HUD・オンラインロビー
-import { Game, MODE_NAMES } from './game.js';
-import { STAGES, UPGRADES, ENEMIES, SEASONS, activeSeason, nextSeason } from './data.js';
-import { setupInput } from './input.js';
-import { sfx, isSoundOn, setSound } from './audio.js';
-import { Net } from './net.js';
+import { Game, MODE_NAMES } from './game.js?v=2.1.1';
+import { STAGES, UPGRADES, ENEMIES, SEASONS, activeSeason, nextSeason } from './data.js?v=2.1.1';
+import { setupInput } from './input.js?v=2.1.1';
+import { sfx, isSoundOn, setSound } from './audio.js?v=2.1.1';
+import { Net } from './net.js?v=2.1.1';
 
 const $ = id => document.getElementById(id);
 const TEST = new URLSearchParams(location.search).has('test');
