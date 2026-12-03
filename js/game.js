@@ -1,5 +1,5 @@
 // ゲーム本体：シミュレーションと描画
-import { W, H, setWorld, SEASONS, ENEMIES, UPGRADES, STAGES, HIDDEN_BOSS, PLAYER_COLORS } from './data.js';
+import { W, H, VIEW, SEASONS, ENEMIES, UPGRADES, STAGES, HIDDEN_BOSS, PLAYER_COLORS } from './data.js';
 import { sfx } from './audio.js';
 import { aiControl } from './ai.js';
 
@@ -64,10 +64,7 @@ export class Game {
     this.net = opts.net || null;
     this.isHost = opts.isHost !== false;
     this.selfId = opts.selfId || 'local';
-    // オンラインは全員同じ横長アリーナ。オフラインは縦画面なら縦長に
-    const portrait = this.canvas.clientHeight > this.canvas.clientWidth * 1.15;
-    if (portrait && !mode.startsWith('online')) setWorld(1000, 1600); else setWorld(1600, 1000);
-    this.stars = Array.from({ length: 90 }, () => ({ x: Math.random() * W, y: Math.random() * H, s: Math.random() * 1.6 + 0.3 }));
+    this.stars = Array.from({ length: 500 }, () => ({ x: Math.random() * W, y: Math.random() * H, s: Math.random() * 1.6 + 0.3 }));
     this.resize();
 
     if (mode === 'online-coop' || mode === 'online-duel') {
@@ -101,8 +98,7 @@ export class Game {
     const n = this.players.length;
     this.players.forEach((p, i) => {
       if (DUEL_MODES.has(this.mode)) {
-        if (W >= H) { p.x = i === 0 ? W * 0.2 : W * 0.8; p.y = H / 2; p.angle = i === 0 ? 0 : Math.PI; }
-        else { p.x = W / 2; p.y = i === 0 ? H * 0.8 : H * 0.2; p.angle = i === 0 ? -Math.PI / 2 : Math.PI / 2; }
+        p.x = W / 2 + (i === 0 ? -360 : 360); p.y = H / 2; p.angle = i === 0 ? 0 : Math.PI;
       }
       else { const a = (i / n) * Math.PI * 2; p.x = W / 2 + (n > 1 ? Math.cos(a) * 70 : 0); p.y = H / 2 + (n > 1 ? Math.sin(a) * 70 : 0); }
       p.tx = p.x; p.ty = p.y; p.vx = p.vy = 0;
@@ -148,12 +144,12 @@ export class Game {
     return mix;
   }
 
+  // 誰かの視界のすぐ外に出現させる（広いマップでも敵がすぐ来る）
   edgePoint() {
-    const side = Math.floor(Math.random() * 4), m = 30;
-    if (side === 0) return { x: rand(0, W), y: -m };
-    if (side === 1) return { x: W + m, y: rand(0, H) };
-    if (side === 2) return { x: rand(0, W), y: H + m };
-    return { x: -m, y: rand(0, H) };
+    const alive = this.players.filter(p => p.alive);
+    const c = alive.length ? pick(alive) : { x: W / 2, y: H / 2 };
+    const a = Math.random() * Math.PI * 2, d = VIEW * 0.85 + rand(0, 200);
+    return { x: clamp(c.x + Math.cos(a) * d, 20, W - 20), y: clamp(c.y + Math.sin(a) * d, 20, H - 20) };
   }
 
   spawnEnemy(type, x, y) {
@@ -170,7 +166,8 @@ export class Game {
   spawnBoss(def, type = 'boss') {
     const hpMul = this.mode === 'online-coop' ? 1 + (this.players.length - 1) * 0.5 : this.mode === 'ai-coop' ? 1.4 : 1;
     const hp = Math.round(def.hp * hpMul);
-    const e = { id: uid++, type, boss: true, name: def.name, x: W / 2, y: -60, r: 46, hp, maxHp: hp, sp: 70, dmg: 25,
+    const sp = this.edgePoint();
+    const e = { id: uid++, type, boss: true, name: def.name, x: sp.x, y: sp.y, r: 46, hp, maxHp: hp, sp: 70, dmg: 25,
       color: def.color, xp: 30, score: 1000, cd: 2, t: 0, pat: def.pat, patI: 0, flash: 0, spiral: 0, charge: 0, cvx: 0, cvy: 0, tx: W / 2, ty: -60 };
     this.enemies.push(e);
     this.boss = e;
@@ -395,7 +392,6 @@ export class Game {
   }
 
   updateBoss(e, tgt, dt, dx, dy, dist) {
-    if (e.y < 120 && e.charge <= 0) { e.y += 80 * dt; }
     if (e.charge > 0) {
       e.charge -= dt; e.x += e.cvx * dt; e.y += e.cvy * dt;
       e.x = clamp(e.x, e.r, W - e.r); e.y = clamp(e.y, e.r, H - e.r);
@@ -749,9 +745,25 @@ export class Game {
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     const c = this.canvas;
     c.width = Math.floor(c.clientWidth * dpr); c.height = Math.floor(c.clientHeight * dpr);
-    this.scale = Math.min(c.width / W, c.height / H);
-    this.ox = (c.width - W * this.scale) / 2; this.oy = (c.height - H * this.scale) / 2;
+    // スマホなど小さい画面では少しズームイン
+    const view = clamp(Math.min(c.clientWidth, c.clientHeight) * 1.6, 640, VIEW);
+    this.scale = Math.min(c.width, c.height) / view;
     this.dpr = dpr;
+    this.updateCamera(0, true);
+  }
+
+  // カメラ：自分（観戦時は先頭のプレイヤー）を中心に追従
+  updateCamera(dt, snap = false) {
+    const c = this.canvas;
+    const f = (this.local?.alive ? this.local : this.players.find(p => p.alive) || this.local || this.players[0]) || { x: W / 2, y: H / 2 };
+    if (this.camX === undefined || snap) { this.camX = f.x; this.camY = f.y; }
+    const k = snap ? 1 : Math.min(1, dt * 8);
+    this.camX += (f.x - this.camX) * k; this.camY += (f.y - this.camY) * k;
+    const vw = c.width / this.scale, vh = c.height / this.scale;
+    this.camX = vw >= W ? W / 2 : clamp(this.camX, vw / 2, W - vw / 2);
+    this.camY = vh >= H ? H / 2 : clamp(this.camY, vh / 2, H - vh / 2);
+    this.ox = c.width / 2 - this.camX * this.scale;
+    this.oy = c.height / 2 - this.camY * this.scale;
   }
 
   toWorld(clientX, clientY) {
@@ -763,6 +775,9 @@ export class Game {
   render() {
     const c = this.ctx, cv = this.canvas;
     if (!this.scale) this.resize();
+    const now = performance.now();
+    this.updateCamera(Math.min(0.05, (now - (this.lastRender || now)) / 1000));
+    this.lastRender = now;
     c.setTransform(1, 0, 0, 1, 0, 0);
     c.fillStyle = '#05060f'; c.fillRect(0, 0, cv.width, cv.height);
     const sx = this.shake ? rand(-this.shake, this.shake) : 0, sy = this.shake ? rand(-this.shake, this.shake) : 0;
@@ -810,6 +825,48 @@ export class Game {
 
     c.font = 'bold 18px system-ui, sans-serif'; c.textAlign = 'center';
     for (const t of this.texts) { c.globalAlpha = Math.min(1, t.life * 2); c.fillStyle = t.color; c.fillText(t.text, t.x, t.y); }
+    c.globalAlpha = 1;
+    this.drawOffscreen(c);
+    if (this.running || this.over) this.drawMinimap(c);
+  }
+
+  // ミニマップ（右上）：マップ全体の位置関係
+  drawMinimap(c) {
+    const cv = this.canvas, d = this.dpr;
+    const mw = Math.min(180, cv.width / d * 0.3) * d, mh = mw * H / W;
+    const x0 = cv.width - mw - 12 * d, y0 = 58 * d, k = mw / W;
+    c.setTransform(1, 0, 0, 1, 0, 0);
+    c.fillStyle = 'rgba(5,6,15,.7)'; c.fillRect(x0, y0, mw, mh);
+    c.strokeStyle = 'rgba(76,201,240,.5)'; c.lineWidth = d; c.strokeRect(x0, y0, mw, mh);
+    const vw = cv.width / this.scale, vh = cv.height / this.scale;
+    c.strokeStyle = 'rgba(255,255,255,.35)';
+    c.strokeRect(x0 + (this.camX - vw / 2) * k, y0 + (this.camY - vh / 2) * k, vw * k, vh * k);
+    for (const e of this.enemies) {
+      c.fillStyle = e.boss ? '#ff2a6d' : e.color;
+      const s = (e.boss ? 5 : 1.6) * d;
+      c.fillRect(x0 + e.x * k - s / 2, y0 + e.y * k - s / 2, s, s);
+    }
+    for (const p of this.players) {
+      if (!p.alive) continue;
+      c.fillStyle = p.color;
+      c.beginPath(); c.arc(x0 + p.x * k, y0 + p.y * k, (p === this.local ? 3.5 : 2.5) * d, 0, Math.PI * 2); c.fill();
+    }
+  }
+
+  // 画面外のボスの方向を矢印で示す
+  drawOffscreen(c) {
+    if (!this.boss) return;
+    const cv = this.canvas, b = this.boss;
+    const sx = b.x * this.scale + this.ox, sy = b.y * this.scale + this.oy;
+    if (sx > 0 && sy > 0 && sx < cv.width && sy < cv.height) return;
+    const cx = cv.width / 2, cy = cv.height / 2, a = Math.atan2(sy - cy, sx - cx);
+    const m = 40 * this.dpr;
+    const t = Math.min((cv.width / 2 - m) / Math.abs(Math.cos(a) || 1e-6), (cv.height / 2 - m) / Math.abs(Math.sin(a) || 1e-6));
+    c.setTransform(1, 0, 0, 1, cx + Math.cos(a) * t, cy + Math.sin(a) * t);
+    c.rotate(a);
+    const s = 14 * this.dpr;
+    c.fillStyle = '#ff2a6d'; c.globalAlpha = 0.6 + Math.sin(this.time * 8) * 0.3;
+    c.beginPath(); c.moveTo(s, 0); c.lineTo(-s, -s * 0.8); c.lineTo(-s, s * 0.8); c.fill();
     c.globalAlpha = 1;
   }
 
