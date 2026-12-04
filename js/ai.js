@@ -1,5 +1,5 @@
 // 自律AI：脅威評価・距離管理・弾回避・スキル判断
-import { W, H } from './data.js?v=2.2.0';
+import { W, H } from './data.js?v=3.0.0';
 
 export function aiControl(game, p, dt) {
   const duel = !game.hasEnemies;
@@ -60,6 +60,20 @@ export function aiControl(game, p, dt) {
   const m = 120;
   if (p.x < m) mx += (m - p.x) / m * 2; if (p.x > W - m) mx -= (p.x - (W - m)) / m * 2;
   if (p.y < m) my += (m - p.y) / m * 2; if (p.y > H - m) my -= (p.y - (H - m)) / m * 2;
+
+  // 障害物・危険地帯を避ける（3.0）
+  const map = game.map;
+  if (map) {
+    for (const o of map.obstacles) {
+      const cx = Math.max(o.x, Math.min(p.x, o.x + o.w)), cy = Math.max(o.y, Math.min(p.y, o.y + o.h));
+      const dx = p.x - cx, dy = p.y - cy, d = Math.hypot(dx, dy) || 1;
+      if (d < 70) { mx += dx / d * (70 - d) / 35; my += dy / d * (70 - d) / 35; }
+    }
+    for (const h of map.hazards) {
+      const dx = p.x - h.x, dy = p.y - h.y, d = Math.hypot(dx, dy) || 1;
+      if (d < h.r + 80) { mx += dx / d * 2.5; my += dy / d * 2.5; }
+    }
+  }
 
   // 味方とのばらけ
   for (const o of game.players) {

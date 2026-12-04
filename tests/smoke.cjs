@@ -152,7 +152,7 @@ const snap = page => page.evaluate(() => window.__NEON_TEST__.snapshot());
     assert.equal(await page.locator('#storyRoute span').count(), 8);
     await page.locator('#stageList button').first().hover();
     assert.match(await page.locator('#stageLore').textContent(), /避難信号/);
-    await page.locator('.back').first().click();
+    await page.locator('.back:visible').first().click();
 
     // --- 季節イベント ---
     await page.goto(URL + '&season=halloween'); await page.locator('#menu').waitFor({ state: 'visible' });
@@ -282,6 +282,87 @@ const snap = page => page.evaluate(() => window.__NEON_TEST__.snapshot());
     const guestIds = (await snap(c)).players.map(p => p.id).sort();
     assert.deepEqual(hostIds, guestIds);
     for (const p of [a, b, c]) assert.deepEqual(p.errors, [], 'オンラインでエラー');
+    // オンライン協力：全員同じマップ
+    const maps = await Promise.all([a, b, c].map(p => p.evaluate(() => window.__NEON_TEST__.game.map.id)));
+    assert.ok(maps.every(m => m === maps[0]), 'オンラインでマップが一致しない');
+
+    // --- 3.0: 格納庫・武器・機体・マップ・実績・デイリー ---
+    page = await open(browser); pages.push(page);
+    await page.evaluate(() => window.__NEON_TEST__.setProfile({ coins: 5000 }));
+    await page.locator('#hangarBtn').click();
+    await page.locator('#hangar').waitFor({ state: 'visible' });
+    await page.locator('#hangarList .shop-item', { hasText: 'タイタン' }).locator('button').click();
+    await page.locator('#hangar .tab[data-tab="weapons"]').click();
+    await page.locator('#hangarList .shop-item', { hasText: 'ミサイル' }).locator('button').click();
+    await page.locator('#hangar .tab[data-tab="maps"]').click();
+    await page.locator('#hangarList .shop-item', { hasText: 'VOID RIFT' }).locator('button').click();
+    await page.locator('#hangar .tab[data-tab="perks"]').click();
+    await page.locator('#hangarList .shop-item').first().locator('button').click();
+    let prof = await page.evaluate(() => window.__NEON_TEST__.profile());
+    assert.equal(prof.coins, 5000 - 900 - 1100 - 1000 - 200);
+    assert.deepEqual(prof.sel, { ship: 'titan', weapon: 'missile', map: 'rift' });
+    assert.equal(prof.perks.hp, 1);
+    await page.locator('#hangar .tab[data-tab="ach"]').click();
+    assert.equal(await page.locator('#hangarList .shop-item').count(), 16);
+    await page.locator('.back:visible').click();
+    await page.locator('#survival').click();
+    await page.locator('#hud').waitFor({ state: 'visible' });
+    let g3 = await page.evaluate(() => { const g = window.__NEON_TEST__.game, p = g.local; return { map: g.map.id, ship: p.ship, weapon: p.weapon.id, hp: p.maxHp, shield: p.shield, obs: g.map.obstacles.length }; });
+    assert.deepEqual(g3, { map: 'rift', ship: 'titan', weapon: 'missile', hp: 170, shield: 1, obs: 4 });
+    // ミサイルが追尾して敵を倒す・新敵・新ボス・障害物で止まる
+    await page.evaluate(() => { const t = window.__NEON_TEST__; t.manual(true); t.clearEnemies(); const p = t.game.local; p.x = 1400; p.y = 900; });
+    const r3 = await page.evaluate(() => {
+      const t = window.__NEON_TEST__, g = t.game, p = g.local;
+      const id = t.addEnemy('healer', 1400, 600);
+      t.addEnemy('bomber', 1700, 900); t.addEnemy('swarm', 1100, 1200);
+      const types = g.enemies.map(e => e.type);
+      p.angle = 0; g.fire(p);
+      const kinds = g.bullets.map(b => b.kind);
+      for (let i = 0; i < 300; i++) { p.fireCd = 0; p.angle = Math.atan2(600 - p.y, 1400 - p.x); g.fire(p); g.update(1 / 60); }
+      // 障害物に押し出されるか
+      p.x = 1400; p.y = 280; g.update(1 / 60);
+      const outside = !g.blocked(p.x, p.y, -1);
+      const b = g.spawnBoss({ name: 'MINELAYER', color: '#f00', pat: ['mines', 'wall', 'orbit'], hp: 99999 });
+      for (let i = 0; i < 3; i++) { b.cd = 0; g.updateBoss(b, p, 1 / 60, 1, 0, 300); }
+      const mines = g.ebullets.filter(x => x.mine).length, orbit = g.ebullets.filter(x => x.orbit).length;
+      g.update(1 / 60);
+      return { types, kinds, healerDead: !g.enemies.some(e => e.id === id), outside, mines, orbit, kills: g.kills, bossKills: g.bossKills };
+    });
+    assert.ok(r3.types.includes('healer') && r3.types.includes('bomber') && r3.types.filter(x => x === 'swarm').length === 5, '新敵が出ない');
+    assert.ok(r3.kinds.every(k => k === 1), 'ミサイル弾でない');
+    assert.ok(r3.healerDead, 'ミサイルで敵を倒せない');
+    assert.ok(r3.outside, '障害物にめり込む');
+    assert.ok(r3.mines >= 6 && r3.orbit >= 12, '新ボスの攻撃パターン');
+    // ゲーム終了でコイン・実績獲得
+    await page.evaluate(() => { const g = window.__NEON_TEST__.game; g.godMode = false; g.local.shield = 0; g.local.inv = 0; g.hurtPlayer(g.local, 1e6, 0, 0); g.update(1 / 60); });
+    await page.locator('#over').waitFor({ state: 'visible' });
+    prof = await page.evaluate(() => window.__NEON_TEST__.profile());
+    assert.ok(prof.coins > 1800, 'コインが増えない');
+    assert.ok(prof.ach.first, '実績が解除されない');
+    assert.match(await page.locator('#overCoins').textContent(), /獲得コイン/);
+    // デイリーチャレンジ：日替わりで機体・武器・マップが決まる
+    await page.locator('#toMenu').click();
+    await page.locator('#dailyBtn').click();
+    await page.locator('#hud').waitFor({ state: 'visible' });
+    const dd = await page.evaluate(() => { const t = window.__NEON_TEST__, g = t.game, d = t.daily(); return { d, mode: g.mode, map: g.map.id, ship: g.local.ship, weapon: g.local.weapon.id, mod: g.daily.mod }; });
+    assert.equal(dd.mode, 'daily'); assert.equal(dd.map, dd.d.map); assert.equal(dd.ship, dd.d.ship); assert.equal(dd.weapon, dd.d.weapon); assert.equal(dd.mod, dd.d.mod);
+    assert.equal(await page.locator('#modeName').textContent(), 'DAILY CHALLENGE');
+    await page.evaluate(() => { const t = window.__NEON_TEST__; t.manual(true); t.game.wave = 8; t.clearEnemies(); t.game.nextWave(); });
+    await page.locator('#over').waitFor({ state: 'visible' });
+    prof = await page.evaluate(() => window.__NEON_TEST__.profile());
+    assert.equal(prof.daily.done, true);
+    assert.ok(prof.ach.daily);
+    // 2D描画（障害物・新敵・各武器）でエラーが出ない
+    for (const w of ['scatter', 'laser', 'rail']) {
+      await page.evaluate(w => { const t = window.__NEON_TEST__; const p = t.profile(); p.owned.push(w); p.sel.weapon = w; p.sel.ship = 'phantom'; p.owned.push('phantom'); p.sel.map = 'fortress'; p.owned.push('fortress'); t.setProfile(p); }, w);
+      await page.locator('#toMenu').click();
+      await page.locator('#aiCoop').click();
+      await page.waitForTimeout(1200);
+      assert.equal(await page.evaluate(() => window.__NEON_TEST__.game.local.weapon.id), w);
+      await page.evaluate(() => { const t = window.__NEON_TEST__, g = t.game; g.godMode = false; g.local.shield = 0; g.local.inv = 0; g.hurtPlayer(g.local, 1e6, 0, 0); g.players[1].alive = false; g.update(1 / 60); });
+      await page.locator('#over').waitFor({ state: 'visible' });
+    }
+    assert.deepEqual(page.errors, [], '3.0機能でエラー');
     console.log('browser smoke: OK');
   } finally {
     await browser.close();

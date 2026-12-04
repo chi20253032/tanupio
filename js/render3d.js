@@ -1,6 +1,6 @@
 // Three.js による 3D 描画（WebGPU 対応環境では WebGPU、それ以外は WebGL2）
 // ゲームロジックは 2D のまま。ワールド座標 (x, y) を 3D の (X, Z) 平面に写す。
-import { W, H, VIEW } from './data.js?v=2.2.0';
+import { W, H, VIEW } from './data.js?v=3.0.0';
 
 // ?three=URL で読み込み元を差し替え可能（検証用）
 const THREE_URL = new URLSearchParams(location.search).get('three') || 'https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.webgpu.js';
@@ -81,8 +81,27 @@ export async function create3D(canvas, opts = {}) {
   }
   resize();
 
+  // マップの障害物・危険地帯（マップが変わったら作り直す）
+  const terrain = new THREE.Group(); scene.add(terrain);
+  const obsMat = new THREE.MeshStandardMaterial({ color: 0x1a2250, emissive: 0x223a88, roughness: 0.5 });
+  const hazMat = new THREE.MeshBasicMaterial({ color: 0xff2a6d, transparent: true, opacity: 0.25 });
+  let mapId = null;
+  function buildTerrain(map) {
+    mapId = map.id;
+    for (const ch of [...terrain.children]) { terrain.remove(ch); ch.geometry.dispose(); }
+    for (const o of map.obstacles) {
+      const m = new THREE.Mesh(new THREE.BoxGeometry(o.w, 60, o.h), obsMat);
+      m.position.set(o.x + o.w / 2, 30, o.y + o.h / 2); terrain.add(m);
+    }
+    for (const h of map.hazards) {
+      const m = new THREE.Mesh(new THREE.CircleGeometry(h.r, 40), hazMat);
+      m.rotation.x = -Math.PI / 2; m.position.set(h.x, 1, h.y); terrain.add(m);
+    }
+  }
+
   function render(game) {
     const t = game.time;
+    if (game.map && game.map.id !== mapId) buildTerrain(game.map);
     let n = 0;
     for (const p of game.players) {
       if (!p.alive) continue;
