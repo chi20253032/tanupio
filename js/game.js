@@ -1,7 +1,8 @@
 // ゲーム本体：シミュレーションと描画
-import { W, H, VIEW, SEASONS, RUSH_BOSSES, ENEMIES, UPGRADES, STAGES, HIDDEN_BOSS, PLAYER_COLORS } from './data.js?v=2.2.0';
-import { sfx } from './audio.js?v=2.2.0';
-import { aiControl } from './ai.js?v=2.2.0';
+import { W, H, VIEW, SEASONS, RUSH_BOSSES, ENEMIES, UPGRADES, STAGES, HIDDEN_BOSS, PLAYER_COLORS,
+  WEAPONS, SHIPS, mapById, NEW_BOSSES, DAILY_GOAL } from './data.js?v=3.0.0';
+import { sfx } from './audio.js?v=3.0.0';
+import { aiControl } from './ai.js?v=3.0.0';
 
 const rand = (a, b) => a + Math.random() * (b - a);
 const pick = arr => arr[Math.floor(Math.random() * arr.length)];
@@ -10,8 +11,10 @@ const d2 = (a, b) => (a.x - b.x) ** 2 + (a.y - b.y) ** 2;
 
 export const MODE_NAMES = {
   survival: 'SURVIVAL', 'boss-rush': 'BOSS RUSH', seasonal: 'SEASONAL RAID', story: 'STORY', demo: 'AI DEMO', 'ai-coop': 'AI CO-OP',
-  'ai-versus': 'AI VERSUS', 'online-coop': 'ONLINE CO-OP', 'online-duel': 'ONLINE DUEL',
+  'ai-versus': 'AI VERSUS', 'online-coop': 'ONLINE CO-OP', 'online-duel': 'ONLINE DUEL', daily: 'DAILY CHALLENGE',
 };
+// ウェーブ制で進むモード
+const WAVE_MODES = new Set(['survival', 'demo', 'ai-coop', 'online-coop', 'seasonal', 'daily']);
 const DUEL_MODES = new Set(['ai-versus', 'online-duel']);
 // セーブ（チェックポイント）対象のモード
 export const SAVE_MODES = new Set(['survival', 'story', 'seasonal', 'boss-rush', 'ai-coop']);
@@ -31,6 +34,22 @@ function makePlayer({ id, name, ctrl, color, x, y }) {
     tx: x, ty: y,
   };
 }
+
+// 機体・武器・永続強化を反映する（3.0）
+function applyLoadout(p, lo = {}) {
+  const ship = SHIPS.find(s => s.id === lo.ship) || SHIPS[0];
+  const weapon = WEAPONS.find(w => w.id === lo.weapon) || WEAPONS[0];
+  ship.mod(p);
+  weapon.mod(p.st);
+  p.ship = ship.id; p.shape = ship.shape; p.weapon = weapon;
+  if (lo.color !== false && lo.useShipColor) p.color = ship.color;
+  const pk = lo.perks || {};
+  if (pk.hp) { p.maxHp += 10 * pk.hp; p.hp = p.maxHp; }
+  if (pk.dmg) p.st.dmg *= 1 + 0.06 * pk.dmg;
+  if (pk.nova) p.st.novaCd *= 1 - 0.08 * pk.nova;
+  if (lo.glass) { p.maxHp = p.hp = 50; p.st.dmg *= 2; }
+}
+const randomLoadout = () => ({ ship: pick(SHIPS).id, weapon: pick(WEAPONS).id });
 
 export class Game {
   constructor(canvas, hooks = {}) {
@@ -58,6 +77,8 @@ export class Game {
     this.duel = null; this.net = null; this.isHost = true; this.xpPool = 0; this.xpSeen = 0;
     this.netTimer = 0; this.snapTimer = 0;
     this.zaps = []; this.rushCount = 0; this.rushDelay = 0;
+    this.bossKills = 0; this.firstHitWave = 0; this.xpMul = 1; this.daily = null;
+    this.map = mapById('grid');
   }
 
   // ---------- 開始 ----------
@@ -71,6 +92,13 @@ export class Game {
     this.net = opts.net || null;
     this.isHost = opts.isHost !== false;
     this.selfId = opts.selfId || 'local';
+    this.map = mapById(opts.map || this.stage?.map || 'grid');
+    this.daily = mode === 'daily' ? opts.daily : null;
+    this.loadout = opts.loadout || null;
+    const lo = { ...(opts.loadout || {}), useShipColor: !mode.startsWith('online') };
+    if (DUEL_MODES.has(mode)) lo.perks = {}; // 対戦は永続強化なしで公平に
+    if (this.daily?.mod === 'glass') lo.glass = true;
+    this.xpMul = 1 + 0.1 * (lo.perks?.xp || 0);
     this.stars = Array.from({ length: 500 }, () => ({ x: Math.random() * W, y: Math.random() * H, s: Math.random() * 1.6 + 0.3 }));
     this.resize();
 
@@ -78,14 +106,20 @@ export class Game {
       const roster = opts.roster;
       roster.forEach((r, i) => {
         const p = makePlayer({ id: r.id, name: r.name, ctrl: r.id === this.selfId ? 'local' : 'remote', color: PLAYER_COLORS[i % 10], x: 0, y: 0 });
+        applyLoadout(p, p.ctrl === 'local' ? lo : {});
         this.players.push(p);
       });
     } else if (mode === 'demo') {
-      this.players.push(makePlayer({ id: 'ai1', name: 'NEON-AI', ctrl: 'ai', color: PLAYER_COLORS[0], x: 0, y: 0 }));
+      const ai = makePlayer({ id: 'ai1', name: 'NEON-AI', ctrl: 'ai', color: PLAYER_COLORS[0], x: 0, y: 0 });
+      applyLoadout(ai, { ...randomLoadout(), useShipColor: true });
+      this.players.push(ai);
     } else {
-      this.players.push(makePlayer({ id: 'local', name: 'YOU', ctrl: 'local', color: PLAYER_COLORS[0], x: 0, y: 0 }));
-      if (mode === 'ai-coop') this.players.push(makePlayer({ id: 'ai1', name: 'PARTNER AI', ctrl: 'ai', color: PLAYER_COLORS[2], x: 0, y: 0 }));
-      if (mode === 'ai-versus') this.players.push(makePlayer({ id: 'ai1', name: 'RIVAL AI', ctrl: 'ai', color: PLAYER_COLORS[3], x: 0, y: 0 }));
+      const me = makePlayer({ id: 'local', name: 'YOU', ctrl: 'local', color: PLAYER_COLORS[0], x: 0, y: 0 });
+      applyLoadout(me, lo);
+      this.players.push(me);
+      const mk = (name, color) => { const a = makePlayer({ id: 'ai1', name, ctrl: 'ai', color, x: 0, y: 0 }); applyLoadout(a, randomLoadout()); this.players.push(a); };
+      if (mode === 'ai-coop') mk('PARTNER AI', PLAYER_COLORS[2]);
+      if (mode === 'ai-versus') mk('RIVAL AI', PLAYER_COLORS[3]);
     }
     this.placePlayers();
     if (DUEL_MODES.has(mode)) {
@@ -122,15 +156,18 @@ export class Game {
 
   // ---------- ウェーブ / ステージ ----------
   nextWave() {
+    if (this.mode === 'daily' && this.wave >= DAILY_GOAL) { this.finish(true); return; }
     this.wave++;
     const w = this.wave;
-    this.spawnLeft = 6 + Math.floor(w * 3.5);
+    this.spawnLeft = Math.round((6 + Math.floor(w * 3.5)) * (this.daily?.mod === 'swarm' ? 1.6 : 1));
     this.spawnTimer = 0.5;
     this.banner(`WAVE ${w}`);
     for (const p of this.players) if (!p.alive && p.ctrl !== 'remote') this.revive(p);
     if (w % 5 === 0) {
       const tier = w / 5;
       const names = ['OVERSEER', 'PRISM TITAN', 'STORM ENGINE', 'NEON HYDRA', 'ECLIPSE'];
+      // 偶数ティアは 3.0 の新ボス（地雷・弾幕の壁・周回弾）
+      if (tier % 2 === 0) { const nb = NEW_BOSSES[(tier / 2 - 1) % NEW_BOSSES.length]; this.spawnBoss({ ...nb, hp: 1000 * tier ** 1.25 }); return; }
       this.spawnBoss({ name: names[(tier - 1) % names.length] + (tier > 5 ? ` MK${tier}` : ''), hp: 1000 * tier ** 1.25, color: pick(['#ff4d6d', '#4cc9f0', '#ffb703', '#f72585']),
         pat: ['ring', 'spread', 'spiral', 'charge', 'snipe', 'summon'].slice(0, 2 + Math.min(4, tier)) });
     }
@@ -139,8 +176,9 @@ export class Game {
   difficulty() {
     if (this.stage) return { hp: this.stage.hpMul, sp: this.stage.spMul };
     const w = Math.max(1, this.wave);
+    const fast = this.daily?.mod === 'fast' ? 1.35 : 1;
     const party = this.mode === 'online-coop' ? 1 + (this.players.length - 1) * 0.35 : this.mode === 'ai-coop' ? 1.3 : 1;
-    return { hp: (1 + (w - 1) * 0.16) * party, sp: 1 + Math.min(0.8, (w - 1) * 0.03) };
+    return { hp: (1 + (w - 1) * 0.16) * party, sp: (1 + Math.min(0.8, (w - 1) * 0.03)) * fast };
   }
 
   enemyMix() {
@@ -152,6 +190,11 @@ export class Game {
     if (w >= 6) mix.push('tank');
     if (w >= 5) mix.push('artillery');
     if (w >= 7) mix.push('phase-stalker');
+    if (w >= 3) mix.push('swarm');
+    if (w >= 4) mix.push('bomber');
+    if (w >= 6) mix.push('healer');
+    if (this.daily?.mod === 'gunners') return ['sniper', 'artillery', 'sniper', 'chaser', 'artillery'];
+    if (this.daily?.mod === 'bombers') return ['bomber', 'bomber', 'bomber', 'chaser', 'swarm'];
     if (this.season) return this.season.mix;
     if (this.mode === 'boss-rush') return ['chaser', 'runner', 'sniper'];
     return mix;
@@ -161,8 +204,38 @@ export class Game {
   edgePoint() {
     const alive = this.players.filter(p => p.alive);
     const c = alive.length ? pick(alive) : { x: W / 2, y: H / 2 };
-    const a = Math.random() * Math.PI * 2, d = VIEW * 0.85 + rand(0, 200);
-    return { x: clamp(c.x + Math.cos(a) * d, 20, W - 20), y: clamp(c.y + Math.sin(a) * d, 20, H - 20) };
+    let pt;
+    for (let i = 0; i < 12; i++) {
+      const a = Math.random() * Math.PI * 2, d = VIEW * 0.85 + rand(0, 200);
+      pt = { x: clamp(c.x + Math.cos(a) * d, 30, W - 30), y: clamp(c.y + Math.sin(a) * d, 30, H - 30) };
+      if (!this.blocked(pt.x, pt.y, 30) && !this.inHazard(pt.x, pt.y)) break;
+    }
+    return pt;
+  }
+
+  // ---------- 3.0: 地形 ----------
+  blocked(x, y, pad = 0) {
+    return this.map.obstacles.some(o => x > o.x - pad && x < o.x + o.w + pad && y > o.y - pad && y < o.y + o.h + pad);
+  }
+  inHazard(x, y, pad = 0) { return this.map.hazards.some(h => (x - h.x) ** 2 + (y - h.y) ** 2 < (h.r + pad) ** 2); }
+  // 円と壁の衝突を解決（押し出し）。ぶつかったら true
+  collide(ent) {
+    let hit = false;
+    const r = ent.r || 10;
+    for (const o of this.map.obstacles) {
+      const cx = clamp(ent.x, o.x, o.x + o.w), cy = clamp(ent.y, o.y, o.y + o.h);
+      let dx = ent.x - cx, dy = ent.y - cy;
+      const dd = dx * dx + dy * dy;
+      if (dd >= r * r) continue;
+      hit = true;
+      if (dd > 1e-6) { const d = Math.sqrt(dd); ent.x = cx + dx / d * r; ent.y = cy + dy / d * r; }
+      else {
+        // 中心が壁の内側：最も近い辺へ押し出す
+        const l = ent.x - o.x, rr = o.x + o.w - ent.x, t = ent.y - o.y, b = o.y + o.h - ent.y, m = Math.min(l, rr, t, b);
+        if (m === l) ent.x = o.x - r; else if (m === rr) ent.x = o.x + o.w + r; else if (m === t) ent.y = o.y - r; else ent.y = o.y + o.h + r;
+      }
+    }
+    return hit;
   }
 
   spawnEnemy(type, x, y) {
@@ -170,7 +243,13 @@ export class Game {
     const dif = this.difficulty();
     if (x === undefined) ({ x, y } = this.edgePoint());
     const color = this.season ? this.season.colors[Object.keys(ENEMIES).indexOf(type) % this.season.colors.length] : def.color;
-    const e = { id: uid++, type, x, y, r: def.r, hp: def.hp * dif.hp, maxHp: def.hp * dif.hp, sp: def.sp * dif.sp * rand(0.9, 1.1),
+    if (type === 'swarm' && !this._swarming) {
+      // 群れ：まとめて5体出現
+      this._swarming = true;
+      for (let k = 0; k < 4; k++) this.spawnEnemy('swarm', clamp(x + rand(-40, 40), 20, W - 20), clamp(y + rand(-40, 40), 20, H - 20));
+      this._swarming = false;
+    }
+    const e = { id: uid++, type, x, y, r: def.r, hp: def.hp * dif.hp, side: Math.random() < 0.5 ? 1 : -1, maxHp: def.hp * dif.hp, sp: def.sp * dif.sp * rand(0.9, 1.1),
       dmg: def.dmg, color, xp: def.xp, score: def.score, cd: rand(1, 2.5), t: Math.random() * 10, flash: 0, tx: x, ty: y };
     this.enemies.push(e);
     return e;
@@ -315,6 +394,12 @@ export class Game {
     }
     p.x = clamp(p.x + p.vx * dt, p.r, W - p.r);
     p.y = clamp(p.y + p.vy * dt, p.r, H - p.r);
+    this.collide(p);
+    if (this.inHazard(p.x, p.y) && p.inv <= 0 && !(this.godMode && p.ctrl === 'local')) {
+      p.hp -= 18 * dt; p.hazT = (p.hazT || 0) + dt;
+      if (p.hazT > 0.3) { p.hazT = 0; this.burst(p.x, p.y, '#ff2a6d', 3, 90); }
+      if (p.hp <= 0) { p.hp = 1; p.inv = 0; this.hurtPlayer(p, 5, p.x, p.y); }
+    }
     if (p.st.regen) p.hp = Math.min(p.maxHp, p.hp + p.st.regen * dt);
 
     if (fire && p.fireCd <= 0) this.fire(p);
@@ -346,16 +431,18 @@ export class Game {
 
   fire(p) {
     p.fireCd = 1 / p.st.rate;
-    const n = p.st.multi, spread = 0.12;
+    const w = p.weapon || WEAPONS[0];
+    const n = (w.pellets || 1) + p.st.multi - 1, spread = w.spread || 0.12;
     const shots = [];
     for (let k = 0; k < n; k++) {
-      const a = p.angle + (k - (n - 1) / 2) * spread;
+      const a = p.angle + (k - (n - 1) / 2) * spread + (w.pellets ? rand(-0.04, 0.04) : 0);
       const crit = Math.random() < p.st.crit;
       const b = { x: p.x + Math.cos(a) * 20, y: p.y + Math.sin(a) * 20, vx: Math.cos(a) * p.st.bspeed, vy: Math.sin(a) * p.st.bspeed,
-        r: 4 * p.st.bsize, dmg: p.st.dmg * (crit ? 2.5 : 1), crit, pierce: p.st.pierce, owner: p.id, color: p.color, life: 1.4, hitIds: [] };
+        r: 4 * p.st.bsize, dmg: p.st.dmg * (crit ? 2.5 : 1), crit, pierce: p.st.pierce, owner: p.id, color: p.color, life: w.life || 1.4, hitIds: [],
+        kind: w.kind || 0, aoe: w.aoe || 0 };
       if (this.isGuest) b.visual = true;
       this.bullets.push(b);
-      shots.push([Math.round(b.x), Math.round(b.y), Math.round(b.vx), Math.round(b.vy), +b.dmg.toFixed(1), b.pierce, +b.r.toFixed(1)]);
+      shots.push([Math.round(b.x), Math.round(b.y), Math.round(b.vx), Math.round(b.vy), +b.dmg.toFixed(1), b.pierce, +b.r.toFixed(1), b.kind, b.aoe, Math.round(b.life * 100)]);
     }
     if (p.ctrl === 'local') { sfx('shoot'); this.send({ k: 'shot', id: p.id, b: shots }); }
   }
@@ -438,10 +525,30 @@ export class Game {
           continue;
         }
         dx *= 0.7; dy *= 0.7;
+      } else if (e.type === 'bomber') {
+        if (e.fuse > 0) {
+          e.fuse -= dt; dx = 0; dy = 0;
+          if (e.fuse <= 0) {
+            e.hp = 0; this.burst(e.x, e.y, '#ff6b35', 30, 320); this.rings.push({ x: e.x, y: e.y, r: 10, max: 120, color: '#ff6b35', life: 0.35 }); sfx('kill');
+            for (const p of alive) if (p.ctrl !== 'remote' && Math.hypot(p.x - e.x, p.y - e.y) < 120 + p.r) this.hurtPlayer(p, e.dmg, e.x, e.y);
+            continue;
+          }
+        } else if (dist < 70) e.fuse = 0.6;
+      } else if (e.type === 'healer') {
+        if (dist < 300) { dx = -dx; dy = -dy; } else if (dist < 380) { dx *= 0.1; dy *= 0.1; }
+        e.cd -= dt;
+        if (e.cd <= 0) {
+          e.cd = 2.5;
+          this.rings.push({ x: e.x, y: e.y, r: 10, max: 200, color: '#7cffb2', life: 0.4 });
+          for (const o of this.enemies) if (o !== e && !o.boss && d2(o, e) < 200 * 200) o.hp = Math.min(o.maxHp, o.hp + o.maxHp * 0.15);
+        }
       } else if (e.type === 'runner') {
         const wob = Math.sin(e.t * 6) * 0.5; const t = dx; dx += -dy * wob; dy += t * wob;
       }
+      // 壁にぶつかったら横へ回り込む
+      if (e.stuck > 0) { e.stuck -= dt; const t = dx; dx = -dy * e.side + dx * 0.3; dy = t * e.side + dy * 0.3; }
       e.x += dx * e.sp * dt; e.y += dy * e.sp * dt;
+      if (this.collide(e) && !(e.stuck > 0)) e.stuck = 0.5;
     }
     // 敵同士の押し合い
     const es = this.enemies;
@@ -453,6 +560,7 @@ export class Game {
         a.x -= nx * push * wa; a.y -= ny * push * wa; b.x += nx * push * wb; b.y += ny * push * wb;
       }
     }
+    this.enemies = this.enemies.filter(e => e.hp > 0 || e.boss);
     // 接触ダメージ
     for (const e of this.enemies) for (const p of this.players) {
       if (p.ctrl === 'remote' || !p.alive) continue;
@@ -470,6 +578,7 @@ export class Game {
       e.x += (dx * want + -dy * 0.5) * e.sp * dt; e.y += (dy * want + t * 0.5) * e.sp * dt;
       e.x = clamp(e.x, e.r, W - e.r); e.y = Math.min(e.y, H - e.r);
     }
+    this.collide(e);
     if (e.spiral > 0) {
       e.spiral -= dt; e.spiralT = (e.spiralT || 0) - dt;
       if (e.spiralT <= 0) {
@@ -488,6 +597,12 @@ export class Game {
     else if (pat === 'spiral') { e.spiral = 1.6; e.cd = 2.8; }
     else if (pat === 'charge') { e.charge = 0.75; e.cvx = Math.cos(aim) * 620; e.cvy = Math.sin(aim) * 620; }
     else if (pat === 'snipe') { for (let k = 0; k < 3; k++) setTimeout(() => this.running && this.enemies.includes(e) && !this.isGuest && this.enemyShot(e.x, e.y, Math.atan2(tgt.y - e.y, tgt.x - e.x), 620, 18, 6), k * 160); }
+    else if (pat === 'mines') { for (let k = 0; k < 6; k++) { const a = rand(0, Math.PI * 2), d = rand(120, 420); this.ebullets.push({ x: clamp(tgt.x + Math.cos(a) * d, 20, W - 20), y: clamp(tgt.y + Math.sin(a) * d, 20, H - 20), vx: 0, vy: 0, r: 10, dmg: 20, life: 7, mine: true }); } }
+    else if (pat === 'wall') {
+      const gap = Math.floor(rand(4, 11)), px = -Math.sin(aim), py = Math.cos(aim);
+      for (let k = 0; k < 15; k++) { if (Math.abs(k - gap) < 2) continue; const o = (k - 7) * 34; this.ebullets.push({ x: e.x + px * o, y: e.y + py * o, vx: Math.cos(aim) * 240, vy: Math.sin(aim) * 240, r: 8, dmg: 16, life: 6 }); }
+    }
+    else if (pat === 'orbit') { for (let k = 0; k < 12; k++) this.ebullets.push({ x: e.x, y: e.y, vx: 0, vy: 0, r: 8, dmg: 15, life: 6, orbit: { e, a: k / 12 * Math.PI * 2, t: 1.4, d: e.r + 40 } }); }
     else if (pat === 'summon') { for (let k = 0; k < 4; k++) { const a = k / 4 * Math.PI * 2; this.spawnEnemy(pick(['chaser', 'runner']), e.x + Math.cos(a) * 80, e.y + Math.sin(a) * 80); } }
     sfx('eshot');
   }
@@ -499,8 +614,21 @@ export class Game {
   updateBullets(dt) {
     const duel = DUEL_MODES.has(this.mode);
     for (const b of this.bullets) {
+      if (b.kind === 1) {
+        // ミサイル：最も近い標的へ旋回
+        const foes = duel ? this.players.filter(p => p.id !== b.owner && p.alive) : this.enemies;
+        let t = null, bd = 520 * 520;
+        for (const f of foes) { const v = d2(b, f); if (v < bd) { bd = v; t = f; } }
+        if (t) {
+          const sp = Math.hypot(b.vx, b.vy), cur = Math.atan2(b.vy, b.vx), want = Math.atan2(t.y - b.y, t.x - b.x);
+          let da = want - cur; da = Math.atan2(Math.sin(da), Math.cos(da));
+          const na = cur + clamp(da, -5 * dt, 5 * dt);
+          b.vx = Math.cos(na) * sp; b.vy = Math.sin(na) * sp;
+        }
+      }
       b.x += b.vx * dt; b.y += b.vy * dt; b.life -= dt;
       if (b.x < -20 || b.x > W + 20 || b.y < -20 || b.y > H + 20) b.life = 0;
+      if (b.kind !== 3 && this.blocked(b.x, b.y)) { b.life = 0; this.burst(b.x, b.y, b.color, 3, 80); if (b.aoe && !b.visual) this.explode(b); }
       if (b.life <= 0) continue;
       if (duel) {
         for (const p of this.players) {
@@ -517,7 +645,7 @@ export class Game {
         if (d2(b, e) < (b.r + e.r) ** 2) {
           b.hitIds.push(e.id);
           if (b.visual) { this.burst(b.x, b.y, b.color, 3, 80); e.flash = 0.08; }
-          else this.damageEnemy(e, b.dmg, b.owner, b.crit);
+          else { this.damageEnemy(e, b.dmg, b.owner, b.crit); if (b.aoe) this.explode(b, e); }
           if (b.pierce-- <= 0) { b.life = 0; break; }
         }
       }
@@ -526,14 +654,26 @@ export class Game {
     this.enemies = this.enemies.filter(e => e.hp > 0);
 
     for (const b of this.ebullets) {
+      if (b.orbit) {
+        const o = b.orbit; o.a += dt * 3; o.t -= dt;
+        b.x = o.e.x + Math.cos(o.a) * o.d; b.y = o.e.y + Math.sin(o.a) * o.d;
+        if (o.t <= 0 || o.e.hp <= 0) { b.vx = Math.cos(o.a) * 260; b.vy = Math.sin(o.a) * 260; b.orbit = null; }
+      }
       b.x += b.vx * dt; b.y += b.vy * dt; b.life -= dt;
       if (b.x < -30 || b.x > W + 30 || b.y < -30 || b.y > H + 30) b.life = 0;
+      if (!b.mine && !b.orbit && this.blocked(b.x, b.y)) b.life = 0;
       for (const p of this.players) {
         if (p.ctrl === 'remote' || !p.alive || b.life <= 0) continue;
         if (d2(b, p) < (b.r + p.r - 4) ** 2) { b.life = 0; this.hurtPlayer(p, b.dmg, b.x, b.y); }
       }
     }
     this.ebullets = this.ebullets.filter(b => b.life > 0);
+  }
+
+  // ミサイルの爆風
+  explode(b, hit = null) {
+    this.rings.push({ x: b.x, y: b.y, r: 10, max: b.aoe, color: b.color, life: 0.3 });
+    for (const o of [...this.enemies]) if (o !== hit && Math.hypot(o.x - b.x, o.y - b.y) < b.aoe + o.r) this.damageEnemy(o, b.dmg * 0.6, b.owner, false, true);
   }
 
   damageEnemy(e, dmg, owner, crit, chained = false) {
@@ -568,7 +708,7 @@ export class Game {
       for (let k = 0; k < n; k++) this.gems.push({ x: e.x + rand(-20, 20) * (n > 1), y: e.y + rand(-20, 20) * (n > 1), v: e.boss ? 3 : e.xp, t: 0 });
     }
     if (e.boss) {
-      this.shake = 20;
+      this.shake = 20; this.bossKills++;
       if (this.boss === e) this.boss = null;
       if (this.mode === 'story' || (this.season && e.type === 'seasonal-boss')) { this.ebullets = []; this.finish(true); }
       else if (this.mode === 'boss-rush') {
@@ -592,6 +732,7 @@ export class Game {
     p.hp -= dmg; p.inv = 0.6 * (1 + p.st.phase);
     this.burst(p.x, p.y, '#ff4d6d', 8, 160);
     if (p.ctrl === 'local') { sfx('hurt'); this.shake = Math.max(this.shake, 7); this.hooks.onHurt?.(); }
+    if (p.ctrl === 'local' && !this.firstHitWave) this.firstHitWave = this.wave || 1;
     if (p.hp <= 0) {
       p.hp = 0; p.alive = false;
       this.burst(p.x, p.y, p.color, 40, 300);
@@ -649,7 +790,7 @@ export class Game {
   gainXp(v) {
     const lead = this.local || this.players[0];
     if (!lead) return;
-    lead.xp += v;
+    lead.xp += v * this.xpMul;
     while (lead.xp >= lead.xpNext) {
       lead.xp -= lead.xpNext; lead.level++; lead.xpNext = Math.round(5 + lead.level * 3.2 + lead.level ** 1.5);
       for (const p of this.players) if (p !== lead && p.ctrl === 'ai') { this.applyUpgradeTo(p, pick(this.choicesFor(p, 1))); p.level = lead.level; }
@@ -715,6 +856,9 @@ export class Game {
     } else if (this.season) {
       title = win ? 'SEASON CLEAR' : 'GAME OVER';
       sub = win ? `${this.season.boss.name} を討伐！ 報酬「${this.season.reward}」を獲得` : `${this.season.title} · 撃破 ${this.kills}`;
+    } else if (this.mode === 'daily') {
+      title = win ? 'DAILY CLEAR' : 'GAME OVER';
+      sub = win ? `デイリーチャレンジ達成！ WAVE ${this.wave}` : `WAVE ${this.wave}/${DAILY_GOAL} · 撃破 ${this.kills}`;
     } else if (this.mode === 'boss-rush') {
       title = 'GAME OVER'; sub = `ボス撃破 ${this.rushCount} · スコア ${this.score}`;
     } else {
@@ -722,7 +866,10 @@ export class Game {
     }
     sfx(win ? 'win' : 'lose');
     if (this.mode === 'online-coop' && this.isHost) this.send({ k: 'over', title, sub });
-    this.result = { win, title, sub, mode: this.mode, score: this.score, wave: this.wave, stage: this.stageIndex, season: this.season?.id, rush: this.rushCount };
+    this.result = { win, title, sub, mode: this.mode, score: this.score, wave: this.wave, stage: this.stageIndex, season: this.season?.id, rush: this.rushCount,
+      kills: this.kills, bossKills: this.bossKills, level: this.local?.level || 1, map: this.map.id,
+      noHitWave: this.firstHitWave ? this.firstHitWave - 1 : this.wave };
+    this.result.coins = Math.floor(this.score / 40) + this.kills + this.bossKills * 50;
     this.hooks.onOver?.(this.result);
   }
 
@@ -737,7 +884,7 @@ export class Game {
     const me = this.local;
     if (this.netTimer <= 0 && me) {
       this.netTimer = 1 / 20;
-      this.send({ k: 'p', id: me.id, x: Math.round(me.x), y: Math.round(me.y), a: +me.angle.toFixed(2), hp: Math.round(me.hp), m: me.maxHp, al: me.alive ? 1 : 0, lv: me.level });
+      this.send({ k: 'p', id: me.id, x: Math.round(me.x), y: Math.round(me.y), a: +me.angle.toFixed(2), hp: Math.round(me.hp), m: me.maxHp, al: me.alive ? 1 : 0, lv: me.level, sh: me.shape });
     }
     if (this.mode === 'online-coop' && this.isHost) {
       this.snapTimer -= dt;
@@ -754,11 +901,12 @@ export class Game {
     if (!this.running && msg.k !== 'over') return;
     const p = this.players.find(q => q.id === msg.id);
     if (msg.k === 'p' && p && p.ctrl === 'remote') {
-      p.tx = msg.x; p.ty = msg.y; p.angle = msg.a; p.hp = msg.hp; p.maxHp = msg.m; p.level = msg.lv;
+      p.tx = msg.x; p.ty = msg.y; p.angle = msg.a; p.hp = msg.hp; p.maxHp = msg.m; p.level = msg.lv; if (msg.sh) p.shape = msg.sh;
       const wasAlive = p.alive; p.alive = !!msg.al;
       if (wasAlive && !p.alive) this.burst(p.x, p.y, p.color, 40, 300);
     } else if (msg.k === 'shot' && p && p.ctrl === 'remote') {
-      for (const s of msg.b) this.bullets.push({ x: s[0], y: s[1], vx: s[2], vy: s[3], dmg: s[4], pierce: s[5], r: s[6], owner: p.id, color: p.color, life: 1.4, hitIds: [],
+      for (const s of msg.b) this.bullets.push({ x: s[0], y: s[1], vx: s[2], vy: s[3], dmg: s[4], pierce: s[5], r: s[6], owner: p.id, color: p.color,
+        kind: s[7] || 0, aoe: s[8] || 0, life: s[9] ? s[9] / 100 : 1.4, hitIds: [],
         visual: this.isGuest });
     } else if (msg.k === 'nova' && p && p.ctrl === 'remote') {
       this.rings.push({ x: msg.x, y: msg.y, r: 10, max: 260, color: p.color, life: 0.45 });
@@ -824,6 +972,7 @@ export class Game {
     const keep = ['id', 'x', 'y', 'angle', 'hp', 'maxHp', 'alive', 'level', 'xp', 'xpNext', 'ups', 'st', 'shield', 'autoOffered'];
     return {
       v: 1, mode: this.mode, stage: this.stageIndex, season: this.season?.id, savedAt: Date.now(),
+      map: this.map.id, loadout: this.loadout, daily: this.daily, bossKills: this.bossKills, firstHitWave: this.firstHitWave,
       score: this.score, kills: this.kills, wave: this.wave, stageKills: this.stageKills, bossSpawned: this.bossSpawned,
       rushCount: this.rushCount, hiddenBossDone: this.hiddenBossDone, spawnLeft: this.spawnLeft, time: this.time,
       players: this.players.map(p => Object.fromEntries(keep.map(k => [k, p[k]]))),
@@ -832,8 +981,8 @@ export class Game {
   }
 
   restore(d) {
-    this.start(d.mode, { stage: d.stage, season: d.season });
-    for (const k of ['score', 'kills', 'wave', 'stageKills', 'bossSpawned', 'rushCount', 'hiddenBossDone', 'spawnLeft', 'time']) if (d[k] !== undefined) this[k] = d[k];
+    this.start(d.mode, { stage: d.stage, season: d.season, map: d.map, loadout: d.loadout, daily: d.daily });
+    for (const k of ['bossKills', 'firstHitWave', 'score', 'kills', 'wave', 'stageKills', 'bossSpawned', 'rushCount', 'hiddenBossDone', 'spawnLeft', 'time']) if (d[k] !== undefined) this[k] = d[k];
     for (const sp of d.players || []) {
       const p = this.players.find(q => q.id === sp.id);
       if (p) Object.assign(p, sp, { tx: sp.x, ty: sp.y, inv: 1.5 });
@@ -951,6 +1100,14 @@ export class Game {
     for (const s of this.stars) c.fillRect(s.x, s.y, s.s, s.s);
     c.strokeStyle = this.duel ? 'rgba(255,92,205,0.6)' : 'rgba(76,201,240,0.5)'; c.lineWidth = 3;
     c.strokeRect(1.5, 1.5, W - 3, H - 3);
+    for (const h of this.map.hazards) {
+      c.fillStyle = `rgba(255,42,109,${0.12 + Math.sin(this.time * 3) * 0.05})`; c.strokeStyle = 'rgba(255,42,109,.6)'; c.lineWidth = 2;
+      c.setLineDash([10, 10]); c.beginPath(); c.arc(h.x, h.y, h.r, 0, Math.PI * 2); c.fill(); c.stroke(); c.setLineDash([]);
+    }
+    for (const o of this.map.obstacles) {
+      c.fillStyle = '#121838'; c.fillRect(o.x, o.y, o.w, o.h);
+      c.strokeStyle = 'rgba(160,196,255,.75)'; c.lineWidth = 2; c.strokeRect(o.x + 1, o.y + 1, o.w - 2, o.h - 2);
+    }
     if (this.duel) { c.setLineDash([12, 14]); c.beginPath(); if (W >= H) { c.moveTo(W / 2, 0); c.lineTo(W / 2, H); } else { c.moveTo(0, H / 2); c.lineTo(W, H / 2); } c.strokeStyle = 'rgba(255,92,205,0.15)'; c.stroke(); c.setLineDash([]); }
 
     c.globalCompositeOperation = 'lighter';
@@ -975,11 +1132,17 @@ export class Game {
 
     c.globalCompositeOperation = 'lighter';
     for (const b of this.bullets) {
-      c.strokeStyle = b.color; c.lineWidth = b.r * 1.6; c.lineCap = 'round';
-      c.beginPath(); c.moveTo(b.x, b.y); c.lineTo(b.x - b.vx * 0.02, b.y - b.vy * 0.02); c.stroke();
+      if (b.kind === 1) {
+        const a = Math.atan2(b.vy, b.vx); c.fillStyle = b.color;
+        c.save(); c.translate(b.x, b.y); c.rotate(a); c.beginPath(); c.moveTo(10, 0); c.lineTo(-7, -5); c.lineTo(-7, 5); c.fill(); c.restore();
+        continue;
+      }
+      const tail = b.kind === 2 ? 0.035 : b.kind === 3 ? 0.04 : 0.02;
+      c.strokeStyle = b.color; c.lineWidth = b.r * (b.kind === 3 ? 2.2 : 1.6); c.lineCap = 'round';
+      c.beginPath(); c.moveTo(b.x, b.y); c.lineTo(b.x - b.vx * tail, b.y - b.vy * tail); c.stroke();
     }
     for (const b of this.ebullets) {
-      c.fillStyle = '#ff2a6d'; c.beginPath(); c.arc(b.x, b.y, b.r + 3, 0, Math.PI * 2); c.fill();
+      c.fillStyle = b.mine ? (Math.floor(this.time * 6) % 2 ? '#ff6b35' : '#ffd23f') : '#ff2a6d'; c.beginPath(); c.arc(b.x, b.y, b.r + 3, 0, Math.PI * 2); c.fill();
       c.fillStyle = '#ffd6e0'; c.beginPath(); c.arc(b.x, b.y, b.r * 0.55, 0, Math.PI * 2); c.fill();
     }
     c.globalCompositeOperation = 'source-over';
@@ -999,6 +1162,10 @@ export class Game {
     c.setTransform(1, 0, 0, 1, 0, 0);
     c.fillStyle = 'rgba(5,6,15,.7)'; c.fillRect(x0, y0, mw, mh);
     c.strokeStyle = 'rgba(76,201,240,.5)'; c.lineWidth = d; c.strokeRect(x0, y0, mw, mh);
+    c.fillStyle = 'rgba(160,196,255,.45)';
+    for (const o of this.map.obstacles) c.fillRect(x0 + o.x * k, y0 + o.y * k, o.w * k, o.h * k);
+    c.fillStyle = 'rgba(255,42,109,.3)';
+    for (const h of this.map.hazards) { c.beginPath(); c.arc(x0 + h.x * k, y0 + h.y * k, h.r * k, 0, Math.PI * 2); c.fill(); }
     const vw = cv.width / this.scale, vh = cv.height / this.scale;
     c.strokeStyle = 'rgba(255,255,255,.35)';
     c.strokeRect(x0 + (this.camX - vw / 2) * k, y0 + (this.camY - vh / 2) * k, vw * k, vh * k);
@@ -1041,7 +1208,12 @@ export class Game {
     c.save(); c.translate(p.x, p.y); c.rotate(p.angle);
     c.shadowColor = p.color; c.shadowBlur = this.settings.quality === 'low' ? 0 : 18;
     c.fillStyle = p.color;
-    c.beginPath(); c.moveTo(22, 0); c.lineTo(-14, -14); c.lineTo(-7, 0); c.lineTo(-14, 14); c.closePath(); c.fill();
+    c.beginPath();
+    if (p.shape === 'dart') { c.moveTo(26, 0); c.lineTo(-12, -9); c.lineTo(-4, 0); c.lineTo(-12, 9); }
+    else if (p.shape === 'wide') { c.moveTo(20, 0); c.lineTo(4, -18); c.lineTo(-14, -18); c.lineTo(-8, 0); c.lineTo(-14, 18); c.lineTo(4, 18); }
+    else if (p.shape === 'star') { for (let k = 0; k < 10; k++) { const a = k / 10 * Math.PI * 2, rr = k % 2 ? 8 : 20; c.lineTo(Math.cos(a) * rr, Math.sin(a) * rr); } }
+    else { c.moveTo(22, 0); c.lineTo(-14, -14); c.lineTo(-7, 0); c.lineTo(-14, 14); }
+    c.closePath(); c.fill();
     c.shadowBlur = 0;
     c.fillStyle = '#fff'; c.beginPath(); c.arc(2, 0, 4, 0, Math.PI * 2); c.fill();
     c.restore();
@@ -1083,6 +1255,14 @@ export class Game {
       c.globalAlpha = 0.55 + Math.sin(t * 9) * 0.35;
       c.moveTo(0, -e.r * 1.3); c.lineTo(e.r, 0); c.lineTo(0, e.r * 1.3); c.lineTo(-e.r, 0); c.closePath(); c.fill(); c.stroke();
       c.globalAlpha = 1;
+    } else if (e.type === 'bomber') {
+      const f = e.fuse > 0 && Math.floor(t * 20) % 2;
+      c.arc(0, 0, e.r, 0, Math.PI * 2); c.fillStyle = f ? '#fff' : col + '55'; c.fill(); c.stroke();
+      c.beginPath(); c.moveTo(-e.r * 0.5, 0); c.lineTo(e.r * 0.5, 0); c.moveTo(0, -e.r * 0.5); c.lineTo(0, e.r * 0.5); c.stroke();
+    } else if (e.type === 'healer') {
+      c.rect(-e.r * 0.35, -e.r, e.r * 0.7, e.r * 2); c.rect(-e.r, -e.r * 0.35, e.r * 2, e.r * 0.7); c.fill(); c.stroke();
+    } else if (e.type === 'swarm') {
+      c.rotate(Math.atan2(this.camY - e.y, this.camX - e.x)); c.moveTo(e.r * 1.3, 0); c.lineTo(-e.r, e.r); c.lineTo(-e.r, -e.r); c.closePath(); c.fill(); c.stroke();
     } else if (e.type === 'minion') {
       c.rotate(t);
       for (let k = 0; k < 10; k++) { const a = k / 10 * Math.PI * 2, rr = k % 2 ? e.r * 0.5 : e.r * 1.1; c.lineTo(Math.cos(a) * rr, Math.sin(a) * rr); }

@@ -153,3 +153,21 @@ select { font: inherit; color: var(--text); background: rgba(0,0,0,.4); border: 
 .net-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--green); box-shadow: 0 0 10px var(--green); flex: none; }
 .net-dot.offline { background: var(--red); box-shadow: 0 0 10px var(--red); }
 #closeSettings { width: 100%; margin-top: 14px; }
+
+/* ---------- 3.0 ---------- */
+.profile-bar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: center; margin: 6px 0 10px; }
+.coins { color: #ffe66d; font-weight: 700; }
+.loadout-info { font-size: 12px; opacity: .75; }
+.daily-btn { border-color: #7cffb2 !important; }
+.daily-btn.done { opacity: .6; }
+.tabs { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 10px; }
+.tab { padding: 6px 12px; font-size: 13px; opacity: .6; }
+.tab.on { opacity: 1; border-color: #ffe66d; }
+.shop-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 8px; max-height: 55vh; overflow: auto; margin-bottom: 12px; }
+.shop-item { border: 1px solid rgba(76,201,240,.35); border-radius: 10px; padding: 10px; text-align: left; display: flex; flex-direction: column; gap: 4px; }
+.shop-item.sel { border-color: #ffe66d; box-shadow: 0 0 12px rgba(255,230,109,.3); }
+.shop-item.locked { opacity: .55; }
+.shop-item small { opacity: .75; font-size: 12px; }
+.shop-item button { margin-top: 4px; padding: 6px; font-size: 13px; }
+.over-coins { color: #ffe66d; }
+.over-ach { list-style: none; padding: 0; margin: 0 0 8px; color: #7cffb2; font-size: 14px; }
