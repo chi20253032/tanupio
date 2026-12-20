@@ -1,8 +1,8 @@
 // ゲーム本体：シミュレーションと描画
 import { W, H, VIEW, SEASONS, RUSH_BOSSES, ENEMIES, UPGRADES, STAGES, HIDDEN_BOSS, PLAYER_COLORS,
-  WEAPONS, SHIPS, mapById, NEW_BOSSES, DAILY_GOAL, MAXTUNE_LEVEL, INFINITY } from './data.js?v=5.2.0';
-import { sfx } from './audio.js?v=5.2.0';
-import { aiControl } from './ai.js?v=5.2.0';
+  WEAPONS, SHIPS, mapById, NEW_BOSSES, DAILY_GOAL, MAXTUNE_LEVEL, INFINITY } from './data.js?v=5.3.0';
+import { sfx } from './audio.js?v=5.3.0';
+import { aiControl } from './ai.js?v=5.3.0';
 
 const rand = (a, b) => a + Math.random() * (b - a);
 const pick = arr => arr[Math.floor(Math.random() * arr.length)];
@@ -309,11 +309,11 @@ export class Game {
       if (p.ctrl === 'remote') continue;
       const st = p.st, w = p.weapon || WEAPONS[0];
       const shots = (w.pellets || 1) + st.multi - 1 + st.back + st.side * 2;
-      power = Math.max(power, st.dmg * shots * Math.max(1, Math.min(st.rate, 60)) * (1 + st.crit * (st.critMul - 1)));
+      power = Math.max(power, st.dmg * shots * Math.max(1, st.rate) * (1 + st.crit * (st.critMul - 1)));
     }
-    const hp = Math.max(5000, power * 45) * tier;
+    const hp = Math.min(1e290, Math.max(5000, power * 60) * tier);
     const e = this.spawnBoss({ ...INF_BOSS, name: INF_BOSS.name + (tier > 1 ? ` Ω${tier}` : ''), hp }, 'inf-boss');
-    Object.assign(e, { inf: true, phase: 1, sp: 90, dmg: 0, beam: null, hole: 0, shieldT: 2 });
+    Object.assign(e, { inf: true, phase: 1, sp: 90, dmg: 0, beam: null, hole: 0, shieldT: 2, born: this.time, minTime: 60, dpsAcc: 0, dpsT: 0, evo: 0 });
     this.banner('⚠ ∞ INFINITY CORE ⚠ 攻撃は回避・無敵を貫通する');
     return e;
   }
@@ -414,6 +414,7 @@ export class Game {
     if (!this.running || this.paused) return;
     dt = Math.min(dt, 0.05);
     this.time += dt;
+    this.infActive = this.enemies.some(e => e.inf);
     if (this.duel && this.duel.pause > 0) {
       this.duel.pause -= dt;
       this.updateEffects(dt);
@@ -484,8 +485,8 @@ export class Game {
       if (p.hazT > 0.3) { p.hazT = 0; this.burst(p.x, p.y, '#ff2a6d', 3, 90); }
       if (p.hp <= 0) { p.hp = 1; p.inv = 0; this.hurtPlayer(p, 5, p.x, p.y); }
     }
-    for (const h of this.map.heal) if ((p.x - h.x) ** 2 + (p.y - h.y) ** 2 < h.r * h.r) p.hp = Math.min(p.maxHp, p.hp + 12 * dt); // 聖域の回復エリア
-    if (p.st.regen) p.hp = Math.min(p.maxHp, p.hp + p.st.regen * dt);
+    if (!this.infActive) for (const h of this.map.heal) if ((p.x - h.x) ** 2 + (p.y - h.y) ** 2 < h.r * h.r) p.hp = Math.min(p.maxHp, p.hp + 12 * dt); // 聖域の回復エリア
+    if (p.st.regen && !this.infActive) p.hp = Math.min(p.maxHp, p.hp + p.st.regen * dt);
 
     if (fire && p.fireCd <= 0) this.fire(p, dt);
     this.updateGadgets(p, dt);
@@ -496,7 +497,7 @@ export class Game {
       if (p.supportCd <= 0) {
         p.supportCd = Math.max(1.35, 3.2 - lv * 0.3) * (lv ? 1 : 2.5);
         const me = this.local;
-        me.hp = Math.min(me.maxHp, me.hp + 9 + lv * 5);
+        if (!this.infActive) me.hp = Math.min(me.maxHp, me.hp + 9 + lv * 5);
         this.burst(me.x, me.y, '#8affb6', 7, 120);
       }
     }
@@ -611,7 +612,7 @@ export class Game {
 
   nova(p) {
     p.novaCd = p.st.novaCd;
-    if (p.st.novaHeal) p.hp = Math.min(p.maxHp, p.hp + p.st.novaHeal);
+    if (p.st.novaHeal && !this.infActive) p.hp = Math.min(p.maxHp, p.hp + p.st.novaHeal);
     this.rings.push({ x: p.x, y: p.y, r: 10, max: 260, color: p.color, life: 0.45 });
     sfx('nova');
     this.shake = Math.max(this.shake, 8);
@@ -750,7 +751,7 @@ export class Game {
     }
     const n0 = this.ebullets.length;
     this.updateBossCore(e, tgt, dt * (1 + (e.phase - 1) * 0.35), dx, dy, dist);
-    for (let i = n0; i < this.ebullets.length; i++) this.ebullets[i].tru = TRUE_PCT;
+    for (let i = n0; i < this.ebullets.length; i++) this.ebullets[i].tru = TRUE_PCT + 0.02 * (e.phase - 1);
     this.infBossFx(e, dt);
   }
 
@@ -921,12 +922,33 @@ export class Game {
     for (const o of [...this.enemies]) if (o !== hit && Math.hypot(o.x - b.x, o.y - b.y) < b.aoe + o.r) this.damageEnemy(o, b.dmg * 0.6, b.owner, false, true);
   }
 
+  // ∞ボスの適応進化：60秒未満で倒されそうなら最大HPを増やす（比率は維持）
+  infAdapt(e, dmg) {
+    if (!(dmg > 0)) return 0;
+    dmg = Math.min(dmg, 1e300);
+    const left = e.minTime - (this.time - e.born);
+    if (left <= 0) return dmg;
+    e.dpsAcc += dmg;
+    const dps = e.dpsAcc / Math.max(1, this.time - e.dpsT);
+    if (this.time - e.dpsT > 2) { e.dpsT = this.time - 1; e.dpsAcc = dps; }
+    if (e.hp - dmg <= 0 || e.hp / dps < left * 0.5) {
+      const need = Math.max(e.maxHp * 2, dps * left * 1.5, dmg * 30);
+      const nm = Math.min(1e305, need), ratio = Math.max(e.hp / e.maxHp, 0.05);
+      if (isFinite(nm) && nm > e.maxHp) {
+        e.maxHp = nm; e.hp = nm * ratio; e.evo++;
+        if (e.evo % 5 === 1) { this.banner('∞ 適応進化'); this.rings.push({ x: e.x, y: e.y, r: 10, max: 400, color: '#ffe66d', life: 0.4 }); }
+      }
+    }
+    return dmg;
+  }
+
   damageEnemy(e, dmg, owner, crit, chained = false) {
     if (e.hp <= 0) return;
     if (e.shieldT > 0) { e.flash = 0.04; return; } // ∞ボスの登場・フェーズ移行時の無敵
+    if (e.inf) dmg = this.infAdapt(e, dmg);
     e.hp -= dmg; e.flash = 0.08;
     const src = this.players.find(p => p.id === owner);
-    if (src?.st.leech && src.alive && src.ctrl !== 'remote') src.hp = Math.min(src.maxHp, src.hp + dmg * src.st.leech);
+    if (src?.st.leech && !this.infActive && src.alive && src.ctrl !== 'remote') src.hp = Math.min(src.maxHp, src.hp + dmg * src.st.leech);
     if (src?.st.execute && !e.boss && e.hp > 0 && e.hp < e.maxHp * src.st.execute) { e.hp = 0; this.texts.push({ x: e.x, y: e.y - e.r, text: 'EXECUTE', life: 0.6, color: '#ff4d6d' }); }
     if (crit || e.boss) this.texts.push({ x: e.x + rand(-10, 10), y: e.y - e.r, text: Math.round(dmg) + (crit ? '!' : ''), life: 0.6, color: crit ? '#ffe66d' : '#fff' });
     sfx('hit');
@@ -945,7 +967,7 @@ export class Game {
 
   killEnemy(e, owner) {
     const killer = this.players.find(p => p.id === owner && p.ctrl !== 'remote');
-    if (killer?.alive && killer.st.vamp && Math.random() < killer.st.vamp) killer.hp = Math.min(killer.maxHp, killer.hp + 5);
+    if (killer?.alive && !this.infActive && killer.st.vamp && Math.random() < killer.st.vamp) killer.hp = Math.min(killer.maxHp, killer.hp + 5);
     this.kills++; this.stageKills++;
     this.score += e.score;
     this.burst(e.x, e.y, e.color, e.boss ? 60 : 16, e.boss ? 420 : 220);
@@ -982,7 +1004,11 @@ export class Game {
       this.burst(p.x, p.y, '#ffe66d', 10, 200);
       if (p.ctrl === 'local') { sfx('hurt'); this.shake = Math.max(this.shake, 9); this.hooks.onHurt?.(); }
       if (p.hp > 0) return;
-      dmg = 0; p.inv = 0;
+      p.hp = 0; p.alive = false; // 真ダメージでは復活しない
+      this.burst(p.x, p.y, p.color, 40, 300);
+      if (DUEL_MODES.has(this.mode)) this.roundLost(p);
+      if (p.ctrl === 'local') this.send({ k: 'dead', id: p.id });
+      return;
     }
     if (p.inv > 0) return;
     if (p.shield > 0) {
