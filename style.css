@@ -178,3 +178,4 @@ select { font: inherit; color: var(--text); background: rgba(0,0,0,.4); border: 
 .edition-link { text-decoration: none; color: #ffe66d; }
 html[data-edition="infinity"] h1 span { color: #ffe66d; text-shadow: 0 0 18px #ffb703; }
 html[data-edition="infinity"] .title-panel { border-color: #ffe66d; box-shadow: 0 0 30px rgba(255,230,109,.25); }
+.inf-btn { border-color: #ffe66d !important; color: #ffe66d; }

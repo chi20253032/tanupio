@@ -341,7 +341,7 @@ const snap = page => page.evaluate(() => window.__NEON_TEST__.snapshot());
     assert.deepEqual(prof.sel, { ship: 'titan', weapon: 'missile', map: 'rift', maxTune: false });
     assert.equal(prof.perks.hp, 1);
     await page.locator('#hangar .tab[data-tab="ach"]').click();
-    assert.equal(await page.locator('#hangarList .shop-item').count(), 16);
+    assert.equal(await page.locator('#hangarList .shop-item').count(), 17);
     await page.locator('.back:visible').click();
     await page.locator('#survival').click();
     await page.locator('#hud').waitFor({ state: 'visible' });
@@ -516,6 +516,45 @@ const snap = page => page.evaluate(() => window.__NEON_TEST__.snapshot());
     assert.equal(fs.lv2, fs.lv, 'レベルアップ無効が効かない');
     assert.ok(!fs.choosing, 'レベルアップ画面が出た');
     assert.equal(fs.ups, 100, 'マキシマムチューンは維持');
+    // 5.2: インフィニティ専用ボス
+    await inf.evaluate(() => { const t = window.__NEON_TEST__; t.manual(false); t.game.stop(); });
+    await inf.goto(URL.replace('/?', '/infinity/?')); await inf.locator('#menu').waitFor({ state: 'visible' });
+    assert.equal(await page.locator('#infRaid').isVisible(), false, '通常版に∞ボスのボタンが出ている');
+    await inf.locator('#infRaid').click();
+    await inf.locator('#hud').waitFor({ state: 'visible' });
+    assert.equal(await inf.locator('#modeName').textContent(), '∞ INFINITE RAID');
+    const ib = await inf.evaluate(() => {
+      const t = window.__NEON_TEST__, g = t.game, p = g.local;
+      t.manual(true);
+      for (let i = 0; i < 200 && !g.boss; i++) g.update(1 / 60);
+      const b = g.boss;
+      const r = { name: b?.name, inf: b?.inf, hp: b?.hp, shield: b?.shieldT > 0, dodge: p.st.dodge };
+      // 登場直後は無敵
+      g.damageEnemy(b, 1, p.id); r.hpAfterShield = b.hp;
+      // 真ダメージは回避100%でも当たる
+      g.godMode = false; p.inv = 999; p.shield = 50; const hp0 = p.hp;
+      g.hurtPlayer(p, 0, b.x, b.y, 0.06); r.trueHit = hp0 - p.hp; r.expect = p.maxHp * 0.06;
+      g.godMode = true;
+      // ビームとブラックホール
+      b.shieldT = 0; b.cd = 0; b.pat = ['beam']; b.patI = 0; g.updateBoss(b, p, 1 / 60, 1, 0, 300); r.beam = !!b.beam;
+      b.cd = 0; b.pat = ['blackhole']; b.patI = 0; g.updateBoss(b, p, 1 / 60, 1, 0, 300); r.hole = b.hole > 0;
+      r.truBullets = g.ebullets.filter(x => x.tru).length;
+      // フェーズ移行
+      b.hp = b.maxHp * 0.6; g.updateBoss(b, p, 1 / 60, 1, 0, 300); r.phase = b.phase; r.phaseShield = b.shieldT > 0;
+      g.render();
+      b.shieldT = 0; g.damageEnemy(b, 1e300, p.id);
+      return r;
+    });
+    assert.equal(ib.name, '∞ INFINITY CORE'); assert.ok(ib.inf);
+    assert.ok(ib.hp >= 5000 && ib.hp > 1e9, 'HPが火力に合っていない');
+    assert.ok(ib.shield && ib.hpAfterShield === ib.hp, '登場時の無敵');
+    assert.ok(ib.dodge >= 1, 'Lv100で回避100%のはず');
+    assert.ok(Math.abs(ib.trueHit - ib.expect) < 1, `真ダメージが通らない ${ib.trueHit}`);
+    assert.ok(ib.beam && ib.hole && ib.truBullets > 0, 'ボスの攻撃');
+    assert.equal(ib.phase, 2); assert.ok(ib.phaseShield);
+    await inf.locator('#over').waitFor({ state: 'visible' });
+    assert.equal(await inf.locator('#overTitle').textContent(), 'INFINITY CLEARED');
+    assert.ok((await inf.evaluate(() => window.__NEON_TEST__.profile())).ach.infinity, '∞実績');
     // 通常版の設定には影響しない
     assert.deepEqual(await page.evaluate(() => { const st = window.__NEON_TEST__.game.settings; return [!!st.fixedSpeed, !!st.noLevelUp]; }), [false, false]);
     assert.deepEqual(inf.errors, [], 'インフィニティでエラー');

@@ -102,6 +102,7 @@ export const ACHIEVEMENTS = [
   { id: 'daily',    name: '日課',              desc: 'デイリーチャレンジをクリア',       reward: 150,  check: r => r.mode === 'daily' && r.win },
   { id: 'versus',   name: 'AIに勝利',          desc: 'AI VERSUS で勝利',                 reward: 200,  check: r => r.mode === 'ai-versus' && r.win },
   { id: 'online',   name: 'つながる戦場',      desc: 'オンラインで1試合遊ぶ',             reward: 100,  check: r => r.mode?.startsWith('online') },
+  { id: 'infinity', name: '∞ 超越者',          desc: '∞ INFINITY CORE を倒す（インフィニティ版）', reward: 5000, check: r => r.infBoss >= 1 },
   { id: 'hangar',   name: 'コレクター',        desc: '全ての機体を解放',                 reward: 1000, check: (r, p) => SHIPS.every(s => p.owned.includes(s.id)) },
   { id: 'arsenal',  name: 'アーセナル',        desc: '全ての武器を解放',                 reward: 1000, check: (r, p) => WEAPONS.every(w => p.owned.includes(w.id)) },
 ];
