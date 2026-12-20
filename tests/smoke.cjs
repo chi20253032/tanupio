@@ -254,21 +254,22 @@ const snap = page => page.evaluate(() => window.__NEON_TEST__.snapshot());
     for (const p of [a, b]) { await p.evaluate(() => window.__NEON_TEST__.game.stop()); await p.goto(URL); await p.locator('#onlineBtn').click(); }
 
     // クイックマッチ協力（2人）
-    for (const p of [a, b]) await p.locator('input[value=coop]').check();
+    for (const p of [a, b]) await p.locator('input[name=onlineMode][value=coop]').check();
     await a.locator('#quickMatch').click();
     await b.locator('#quickMatch').click();
     for (const p of [a, b]) await p.waitForFunction(() => { const s = window.__NEON_TEST__.snapshot(); return s.mode === 'online-coop' && s.players.length === 2; });
     assert.equal(await a.evaluate(() => window.__NEON_TEST__.game.isHost), true);
     assert.equal(await b.evaluate(() => window.__NEON_TEST__.game.isHost), false);
     await b.waitForFunction(() => window.__NEON_TEST__.snapshot().enemies > 0, null, { timeout: 8000 });
-    // ホストが抜けたらゲストは終了画面へ
+    // ホストが抜けたらゲストがホストを引き継いで続行
     await a.evaluate(() => window.__NEON_TEST__.game.stop()); await a.goto(URL);
-    await b.locator('#over').waitFor({ state: 'visible' });
-    assert.match(await b.locator('#overTitle').textContent(), /DISCONNECTED/);
+    await b.waitForFunction(() => window.__NEON_TEST__.game.isHost && window.__NEON_TEST__.game.players.length === 1, null, { timeout: 8000 });
+    assert.equal(await b.evaluate(() => window.__NEON_TEST__.game.running), true);
+    await b.evaluate(() => { const t = window.__NEON_TEST__; t.clearEnemies(); t.game.waveDelay = 0.1; });
+    await b.waitForFunction(() => window.__NEON_TEST__.snapshot().enemies > 0, null, { timeout: 8000 });
     for (const p of [a, b]) { await p.goto(URL); await p.locator('#onlineBtn').click(); }
 
-    // ルーム協力（3人）
-    await a.locator('input[value=coop]').check();
+    // グループ協力（3人）：グループを作ってからモードを選ぶ
     await a.locator('#createRoom').click();
     await a.locator('#roomView').waitFor({ state: 'visible' });
     const code = (await a.locator('#roomCode').textContent()).trim();
@@ -285,6 +286,43 @@ const snap = page => page.evaluate(() => window.__NEON_TEST__.snapshot());
     // オンライン協力：全員同じマップ
     const maps = await Promise.all([a, b, c].map(p => p.evaluate(() => window.__NEON_TEST__.game.map.id)));
     assert.ok(maps.every(m => m === maps[0]), 'オンラインでマップが一致しない');
+    // 途中参加
+    const d = await open(browser); pages.push(d);
+    await d.locator('#onlineBtn').click();
+    await d.locator('#joinCode').fill(code); await d.locator('#joinRoom').click();
+    for (const p of [a, b, c, d]) await p.waitForFunction(() => window.__NEON_TEST__.snapshot().mode === 'online-coop' && window.__NEON_TEST__.snapshot().players.length === 4, null, { timeout: 8000 });
+    assert.equal(await d.evaluate(() => window.__NEON_TEST__.game.map.id), maps[0]);
+    await d.waitForFunction(() => window.__NEON_TEST__.snapshot().enemies > 0, null, { timeout: 8000 });
+    // 回線断 → 自動再接続して同じゲームに復帰
+    await c.evaluate(() => window.__NEON_TEST__.net.ws.close());
+    await c.waitForFunction(() => window.__NEON_TEST__.net.ws?.readyState === 1 && !window.__NEON_TEST__.net.reconnecting, null, { timeout: 10000 });
+    await c.waitForTimeout(500);
+    assert.equal(await c.evaluate(() => window.__NEON_TEST__.game.running), true);
+    assert.equal(await a.evaluate(() => window.__NEON_TEST__.game.players.length), 4);
+    const cx0 = await c.evaluate(() => { const g = window.__NEON_TEST__.game; g.local.x = 500; return g.local.id; });
+    await a.waitForFunction(id => Math.abs(window.__NEON_TEST__.game.players.find(p => p.id === id).x - 500) < 40, cx0, { timeout: 5000 });
+    for (const p of [a, b, c, d]) assert.deepEqual(p.errors, [], 'オンライン（途中参加・再接続）でエラー');
+
+    // グループ対戦（3人バトルロイヤル）
+    for (const p of [a, b, c, d]) { await p.evaluate(() => window.__NEON_TEST__.game.stop()); await p.goto(URL); await p.locator('#onlineBtn').click(); }
+    await a.locator('#createRoom').click();
+    await a.locator('#roomView').waitFor({ state: 'visible' });
+    await a.locator('input[name=groupMode][value=duel]').check();
+    const code2 = (await a.locator('#roomCode').textContent()).trim();
+    for (const p of [b, c]) { await p.locator('#joinCode').fill(code2); await p.locator('#joinRoom').click(); await p.locator('#roomView').waitFor({ state: 'visible' }); }
+    await b.waitForFunction(() => document.querySelector('input[name=groupMode][value=duel]').checked);
+    await a.waitForFunction(() => document.querySelectorAll('#roster li').length === 3);
+    await a.locator('#startRoom').click();
+    for (const p of [a, b, c]) await p.waitForFunction(() => window.__NEON_TEST__.snapshot().mode === 'online-duel' && window.__NEON_TEST__.snapshot().players.length === 3);
+    await a.waitForTimeout(1500);
+    await b.evaluate(() => window.__NEON_TEST__.hurtLocal(99999));
+    await a.waitForTimeout(400);
+    assert.deepEqual(Object.values((await snap(a)).duel), [0, 0, 0], '2人残っているのにラウンドが終わった');
+    await c.evaluate(() => window.__NEON_TEST__.hurtLocal(99999));
+    for (const p of [a, b, c]) await p.waitForFunction(() => Object.values(window.__NEON_TEST__.snapshot().duel).reduce((x, y) => x + y, 0) === 1, null, { timeout: 5000 });
+    const hostId = await a.evaluate(() => window.__NEON_TEST__.game.local.id);
+    for (const p of [a, b, c]) assert.equal((await snap(p)).duel[hostId], 1, '最後の1人に点が入らない');
+    for (const p of [a, b, c]) assert.deepEqual(p.errors, [], '対戦グループでエラー');
 
     // --- 3.0: 格納庫・武器・機体・マップ・実績・デイリー ---
     page = await open(browser); pages.push(page);
@@ -299,7 +337,7 @@ const snap = page => page.evaluate(() => window.__NEON_TEST__.snapshot());
     await page.locator('#hangar .tab[data-tab="perks"]').click();
     await page.locator('#hangarList .shop-item').first().locator('button').click();
     let prof = await page.evaluate(() => window.__NEON_TEST__.profile());
-    assert.equal(prof.coins, 5000 - 900 - 1100 - 1000 - 200);
+    assert.equal(prof.coins, 5000 - 450 - 550 - 500 - 100);
     assert.deepEqual(prof.sel, { ship: 'titan', weapon: 'missile', map: 'rift' });
     assert.equal(prof.perks.hp, 1);
     await page.locator('#hangar .tab[data-tab="ach"]').click();
@@ -320,7 +358,7 @@ const snap = page => page.evaluate(() => window.__NEON_TEST__.snapshot());
       const kinds = g.bullets.map(b => b.kind);
       for (let i = 0; i < 300; i++) { p.fireCd = 0; p.angle = Math.atan2(600 - p.y, 1400 - p.x); g.fire(p); g.update(1 / 60); }
       // 障害物に押し出されるか
-      p.x = 1400; p.y = 280; g.update(1 / 60);
+      g.paused = false; p.x = 1400; p.y = 280; g.update(1 / 60); // レベルアップで一時停止していても判定できるように
       const outside = !g.blocked(p.x, p.y, -1);
       const b = g.spawnBoss({ name: 'MINELAYER', color: '#f00', pat: ['mines', 'wall', 'orbit'], hp: 99999 });
       for (let i = 0; i < 3; i++) { b.cd = 0; g.updateBoss(b, p, 1 / 60, 1, 0, 300); }
@@ -337,7 +375,7 @@ const snap = page => page.evaluate(() => window.__NEON_TEST__.snapshot());
     await page.evaluate(() => { const g = window.__NEON_TEST__.game; g.godMode = false; g.local.shield = 0; g.local.inv = 0; g.hurtPlayer(g.local, 1e6, 0, 0); g.update(1 / 60); });
     await page.locator('#over').waitFor({ state: 'visible' });
     prof = await page.evaluate(() => window.__NEON_TEST__.profile());
-    assert.ok(prof.coins > 1800, 'コインが増えない');
+    assert.ok(prof.coins > 3400, 'コインが増えない');
     assert.ok(prof.ach.first, '実績が解除されない');
     assert.match(await page.locator('#overCoins').textContent(), /獲得コイン/);
     // デイリーチャレンジ：日替わりで機体・武器・マップが決まる
@@ -363,6 +401,38 @@ const snap = page => page.evaluate(() => window.__NEON_TEST__.snapshot());
       await page.locator('#over').waitFor({ state: 'visible' });
     }
     assert.deepEqual(page.errors, [], '3.0機能でエラー');
+    // --- 4.0: 強化は上限なし・新強化50種がすべて動く ---
+    await page.locator('#toMenu').click();
+    await page.locator('#survival').click();
+    await page.locator('#hud').waitFor({ state: 'visible' });
+    const up = await page.evaluate(() => {
+      const t = window.__NEON_TEST__, g = t.game, p = g.local;
+      t.manual(true); t.clearEnemies();
+      const names = t.upgradeNames();
+      for (const n of names) for (let k = 0; k < 12; k++) t.applyUpgrade(n);
+      for (let k = 0; k < 20; k++) t.applyUpgrade('マルチショット');
+      p.x = 1400; p.y = 900; g.godMode = true;
+      for (let i = 0; i < 12; i++) t.addEnemy(['chaser', 'tank', 'runner'][i % 3], 1400 + Math.cos(i) * 250, 900 + Math.sin(i) * 250);
+      const before = g.kills;
+      for (let i = 0; i < 240; i++) { g.paused = false; p.fireCd = 0; g.fire(p); g.update(1 / 60); }
+      g.paused = false; g.input.dash = true; g.input.mx = 1; g.update(1 / 60); g.input.mx = 0;
+      g.nova(p);
+      return { count: names.length, multi: p.ups.multi, pierce: p.st.pierce, orbit: p.st.orbit, drone: p.st.drone, bullets: g.bullets.length, kills: g.kills - before, auto: p.ups.auto || 0 };
+    });
+    assert.ok(up.count >= 50, '強化が50種以上ない');
+    assert.equal(up.multi, 32, 'マルチショットに上限が残っている');
+    assert.ok(up.pierce >= 12 && up.orbit === 12 && up.drone === 12);
+    assert.ok(up.bullets <= 1500, '弾数の安全上限');
+    assert.ok(up.kills >= 12, '強化後に敵を倒せない');
+    await page.evaluate(() => { const t = window.__NEON_TEST__; t.manual(false); t.game.paused = false; document.getElementById('levelUp').hidden = true; t.setProfile({ coins: 100000 }); });
+    await page.locator('#btnPause').click();
+    await page.locator('#quit').click();
+    await page.locator('#hangarBtn').click();
+    await page.locator('#hangar .tab[data-tab="perks"]').click();
+    for (let k = 0; k < 8; k++) await page.locator('#hangarList .shop-item').first().locator('button').click();
+    assert.equal((await page.evaluate(() => window.__NEON_TEST__.profile())).perks.hp, 8, '永続強化に上限が残っている');
+    assert.match(await page.locator('#hangarList .shop-item').first().textContent(), /上限なし/);
+    assert.deepEqual(page.errors, [], '4.0強化でエラー');
     console.log('browser smoke: OK');
   } finally {
     await browser.close();

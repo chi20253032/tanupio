@@ -1,8 +1,8 @@
 // ゲーム本体：シミュレーションと描画
 import { W, H, VIEW, SEASONS, RUSH_BOSSES, ENEMIES, UPGRADES, STAGES, HIDDEN_BOSS, PLAYER_COLORS,
-  WEAPONS, SHIPS, mapById, NEW_BOSSES, DAILY_GOAL } from './data.js?v=3.0.0';
-import { sfx } from './audio.js?v=3.0.0';
-import { aiControl } from './ai.js?v=3.0.0';
+  WEAPONS, SHIPS, mapById, NEW_BOSSES, DAILY_GOAL } from './data.js?v=4.0.0';
+import { sfx } from './audio.js?v=4.0.0';
+import { aiControl } from './ai.js?v=4.0.0';
 
 const rand = (a, b) => a + Math.random() * (b - a);
 const pick = arr => arr[Math.floor(Math.random() * arr.length)];
@@ -29,7 +29,10 @@ function makePlayer({ id, name, ctrl, color, x, y }) {
     level: 1, xp: 0, xpNext: 5, ups: {},
     st: { dmg: 10, rate: 6, multi: 1, pierce: 0, speed: 260, regen: 0, magnet: 90, dashCd: 1.6, crit: 0.05,
           bspeed: 720, bsize: 1, novaCd: 9, novaDmg: 60, auto: false,
-          chain: 0, phase: 0, emp: 0, vamp: 0, aiSupport: 0 },
+          chain: 0, phase: 0, emp: 0, vamp: 0, aiSupport: 0,
+          bounce: 0, homing: 0, split: 0, burn: 0, frost: 0, aoe: 0, back: 0, side: 0, drone: 0, orbit: 0, pulse: 0, thorns: 0,
+          execute: 0, leech: 0, armor: 0, dodge: 0, berserk: 0, critMul: 2.5, xpBonus: 0, novaHeal: 0, dashDmg: 0, barrier: 0 },
+    revives: 0, droneCd: 1, pulseCd: 5, barrierCd: 20, orbA: 0,
     // リモート補間用
     tx: x, ty: y,
   };
@@ -46,7 +49,7 @@ function applyLoadout(p, lo = {}) {
   const pk = lo.perks || {};
   if (pk.hp) { p.maxHp += 10 * pk.hp; p.hp = p.maxHp; }
   if (pk.dmg) p.st.dmg *= 1 + 0.06 * pk.dmg;
-  if (pk.nova) p.st.novaCd *= 1 - 0.08 * pk.nova;
+  if (pk.nova) p.st.novaCd *= 0.92 ** pk.nova; // 上限なしでも0にならないよう乗算
   if (lo.glass) { p.maxHp = p.hp = 50; p.st.dmg *= 2; }
 }
 const randomLoadout = () => ({ ship: pick(SHIPS).id, weapon: pick(WEAPONS).id });
@@ -141,8 +144,13 @@ export class Game {
   placePlayers() {
     const n = this.players.length;
     this.players.forEach((p, i) => {
-      if (DUEL_MODES.has(this.mode)) {
+      if (DUEL_MODES.has(this.mode) && n <= 2) {
         p.x = W / 2 + (i === 0 ? -360 : 360); p.y = H / 2; p.angle = i === 0 ? 0 : Math.PI;
+      } else if (DUEL_MODES.has(this.mode)) {
+        // 3人以上のバトルロイヤル：円周上に配置して中央を向く
+        const a = (i / n) * Math.PI * 2;
+        p.x = W / 2 + Math.cos(a) * 640; p.y = H / 2 + Math.sin(a) * 640; p.angle = a + Math.PI;
+        this.collide(p);
       }
       else { const a = (i / n) * Math.PI * 2; p.x = W / 2 + (n > 1 ? Math.cos(a) * 70 : 0); p.y = H / 2 + (n > 1 ? Math.sin(a) * 70 : 0); }
       p.tx = p.x; p.ty = p.y; p.vx = p.vy = 0;
@@ -381,7 +389,7 @@ export class Game {
 
     p.dashCd -= dt; p.novaCd -= dt; p.inv -= dt; p.fireCd -= dt;
     if (dash && p.dashCd <= 0 && (mx || my)) {
-      p.dashT = 0.16; p.dashCd = p.st.dashCd; p.inv = Math.max(p.inv, 0.25);
+      p.dashT = 0.16; p.dashCd = Math.max(0.15, p.st.dashCd); p.inv = Math.max(p.inv, 0.25); p.dashHit = new Set();
       p.dvx = (mx || Math.cos(p.angle)) * 900; p.dvy = (my || Math.sin(p.angle)) * 900;
       if (p.ctrl === 'local') sfx('dash');
       this.burst(p.x, p.y, p.color, 10, 160);
@@ -403,6 +411,7 @@ export class Game {
     if (p.st.regen) p.hp = Math.min(p.maxHp, p.hp + p.st.regen * dt);
 
     if (fire && p.fireCd <= 0) this.fire(p);
+    this.updateGadgets(p, dt);
     // AI CO-OP の味方AIは定期的にプレイヤーを回復（AI支援コアで強化）
     if (p.ctrl === 'ai' && this.mode === 'ai-coop' && this.local?.alive) {
       const lv = this.local.st.aiSupport;
@@ -432,23 +441,82 @@ export class Game {
   fire(p) {
     p.fireCd = 1 / p.st.rate;
     const w = p.weapon || WEAPONS[0];
-    const n = (w.pellets || 1) + p.st.multi - 1, spread = w.spread || 0.12;
+    const want = (w.pellets || 1) + p.st.multi - 1;
+    // 弾数は上限なし。ただし1回24発を超える分は威力に換算（処理落ち防止）
+    const n = Math.min(want, 24), boost = want / n, spread = Math.min(w.spread || 0.12, 1.6 / n);
     const shots = [];
-    for (let k = 0; k < n; k++) {
-      const a = p.angle + (k - (n - 1) / 2) * spread + (w.pellets ? rand(-0.04, 0.04) : 0);
-      const crit = Math.random() < p.st.crit;
-      const b = { x: p.x + Math.cos(a) * 20, y: p.y + Math.sin(a) * 20, vx: Math.cos(a) * p.st.bspeed, vy: Math.sin(a) * p.st.bspeed,
-        r: 4 * p.st.bsize, dmg: p.st.dmg * (crit ? 2.5 : 1), crit, pierce: p.st.pierce, owner: p.id, color: p.color, life: w.life || 1.4, hitIds: [],
-        kind: w.kind || 0, aoe: w.aoe || 0 };
-      if (this.isGuest) b.visual = true;
-      this.bullets.push(b);
-      shots.push([Math.round(b.x), Math.round(b.y), Math.round(b.vx), Math.round(b.vy), +b.dmg.toFixed(1), b.pierce, +b.r.toFixed(1), b.kind, b.aoe, Math.round(b.life * 100)]);
-    }
+    for (let k = 0; k < n; k++) this.shoot(p, p.angle + (k - (n - 1) / 2) * spread + (w.pellets ? rand(-0.04, 0.04) : 0), shots, boost);
+    for (let k = 0; k < Math.min(p.st.back, 8); k++) this.shoot(p, p.angle + Math.PI + (k - (Math.min(p.st.back, 8) - 1) / 2) * 0.15, shots, p.st.back > 8 ? p.st.back / 8 : 1);
+    for (let k = 0; k < Math.min(p.st.side, 6); k++) for (const sgn of [1, -1]) this.shoot(p, p.angle + sgn * (Math.PI / 2 - k * 0.15), shots, p.st.side > 6 ? p.st.side / 6 : 1);
     if (p.ctrl === 'local') { sfx('shoot'); this.send({ k: 'shot', id: p.id, b: shots }); }
+    else if (p.ctrl === 'ai') this.send({ k: 'shot', id: p.id, b: shots });
+  }
+
+  // 1発ぶんの弾を作る（強化効果をすべて載せる）
+  shoot(p, a, shots, mul = 1, from = null) {
+    const w = p.weapon || WEAPONS[0], st = p.st;
+    const crit = Math.random() < st.crit;
+    const rage = st.berserk && p.hp < p.maxHp * 0.5 ? 1 + st.berserk : 1;
+    const ox = from ? from.x : p.x + Math.cos(a) * 20, oy = from ? from.y : p.y + Math.sin(a) * 20;
+    const b = { x: ox, y: oy, vx: Math.cos(a) * st.bspeed, vy: Math.sin(a) * st.bspeed,
+      r: 4 * st.bsize, dmg: st.dmg * mul * rage * (crit ? st.critMul : 1) * (from ? 0.6 : 1), crit, pierce: st.pierce, owner: p.id, color: p.color, life: w.life || 1.4, hitIds: [],
+      kind: w.kind || 0, aoe: Math.max(w.aoe || 0, st.aoe), fx: (st.bounce || st.homing || st.split || st.burn || st.frost) ? { bo: st.bounce, ho: st.homing, sp: st.split, bu: st.burn, fr: st.frost } : null };
+    if (b.fx) b.bounce = st.bounce;
+    if (this.isGuest) b.visual = true;
+    if (this.bullets.length >= 1500) this.bullets.shift(); // 弾が多すぎるときは古い弾から消す
+    this.bullets.push(b);
+    shots.push([Math.round(b.x), Math.round(b.y), Math.round(b.vx), Math.round(b.vy), +b.dmg.toFixed(1), b.pierce, +b.r.toFixed(1), b.kind, b.aoe, Math.round(b.life * 100), b.fx || 0]);
+    return b;
+  }
+
+  // 支援ドローン・オービタル・ショックパルス・バリア再生
+  updateGadgets(p, dt) {
+    const st = p.st;
+    if (st.drone) {
+      p.droneCd -= dt;
+      if (p.droneCd <= 0) {
+        p.droneCd = Math.max(0.12, 0.7 / st.drone);
+        const t = this.threatTarget(p);
+        if (t) {
+          const k = (this.time * 2) % (Math.PI * 2), from = { x: p.x + Math.cos(k) * 34, y: p.y + Math.sin(k) * 34 };
+          const shots = [];
+          this.shoot(p, Math.atan2(t.y - from.y, t.x - from.x), shots, 1, from);
+          this.send({ k: 'shot', id: p.id, b: shots });
+        }
+      }
+    }
+    if (!this.hasEnemies) return;
+    if (st.orbit) {
+      p.orbA += dt * 3;
+      const n = Math.min(st.orbit, 12), boost = st.orbit / n;
+      for (let k = 0; k < n; k++) {
+        const a = p.orbA + k / n * Math.PI * 2, ox = p.x + Math.cos(a) * 70, oy = p.y + Math.sin(a) * 70;
+        for (const e of this.enemies) {
+          if (e.hp <= 0 || (e.orbCd || 0) > this.time) continue;
+          if ((e.x - ox) ** 2 + (e.y - oy) ** 2 < (e.r + 12) ** 2) { e.orbCd = this.time + 0.3; this.hitEnemy(e, st.dmg * 0.8 * boost, p.id); }
+        }
+      }
+    }
+    if (st.pulse) {
+      p.pulseCd -= dt;
+      if (p.pulseCd <= 0) {
+        p.pulseCd = 5;
+        this.rings.push({ x: p.x, y: p.y, r: 10, max: 150, color: p.color, life: 0.35 });
+        for (const e of [...this.enemies]) if (Math.hypot(e.x - p.x, e.y - p.y) < 150 + e.r) this.hitEnemy(e, 25 * st.pulse, p.id);
+      }
+    }
+    if (st.barrier) {
+      p.barrierCd -= dt;
+      if (p.barrierCd <= 0) { p.barrierCd = Math.max(3, 24 / (1 + 0.5 * (st.barrier - 1))); if (p.shield < st.barrier) p.shield++; }
+    }
+    if (st.dashDmg && p.dashT > 0) {
+      for (const e of [...this.enemies]) if (!p.dashHit.has(e.id) && Math.hypot(e.x - p.x, e.y - p.y) < e.r + p.r + 20) { p.dashHit.add(e.id); this.hitEnemy(e, st.dashDmg, p.id); }
+    }
   }
 
   nova(p) {
-    p.novaCd = p.st.novaCd;
+    p.novaCd = Math.max(0.5, p.st.novaCd);
+    if (p.st.novaHeal) p.hp = Math.min(p.maxHp, p.hp + p.st.novaHeal);
     this.rings.push({ x: p.x, y: p.y, r: 10, max: 260, color: p.color, life: 0.45 });
     sfx('nova');
     this.shake = Math.max(this.shake, 8);
@@ -488,6 +556,12 @@ export class Game {
     const alive = this.players.filter(p => p.alive);
     for (const e of this.enemies) {
       e.t += dt; e.flash -= dt;
+      if (e.burnT > 0 && e.hp > 0) {
+        e.burnT -= dt; e.hp -= e.burn * dt;
+        if (Math.random() < dt * 6) this.parts.push({ x: e.x + rand(-e.r, e.r), y: e.y + rand(-e.r, e.r), vx: 0, vy: -40, life: 0.4, max: 0.4, size: 3, color: '#ff9f1c' });
+        if (e.hp <= 0) { this.killEnemy(e, e.burnOwner); continue; }
+      }
+      const slowMul = e.slowT > 0 ? (e.slowT -= dt, 1 - e.slow) : 1;
       let tgt = null, best = Infinity;
       for (const p of alive) { const v = d2(e, p); if (v < best) { best = v; tgt = p; } }
       if (!tgt) { tgt = { x: W / 2, y: H / 2 }; best = d2(e, tgt); }
@@ -547,7 +621,7 @@ export class Game {
       }
       // 壁にぶつかったら横へ回り込む
       if (e.stuck > 0) { e.stuck -= dt; const t = dx; dx = -dy * e.side + dx * 0.3; dy = t * e.side + dy * 0.3; }
-      e.x += dx * e.sp * dt; e.y += dy * e.sp * dt;
+      e.x += dx * e.sp * slowMul * dt; e.y += dy * e.sp * slowMul * dt;
       if (this.collide(e) && !(e.stuck > 0)) e.stuck = 0.5;
     }
     // 敵同士の押し合い
@@ -613,21 +687,32 @@ export class Game {
 
   updateBullets(dt) {
     const duel = DUEL_MODES.has(this.mode);
+    const spawned = [];
     for (const b of this.bullets) {
-      if (b.kind === 1) {
-        // ミサイル：最も近い標的へ旋回
+      const turn = b.kind === 1 ? 5 : (b.fx?.ho || 0);
+      if (turn) {
+        // ミサイル／ホーミング：最も近い標的へ旋回
         const foes = duel ? this.players.filter(p => p.id !== b.owner && p.alive) : this.enemies;
         let t = null, bd = 520 * 520;
         for (const f of foes) { const v = d2(b, f); if (v < bd) { bd = v; t = f; } }
         if (t) {
           const sp = Math.hypot(b.vx, b.vy), cur = Math.atan2(b.vy, b.vx), want = Math.atan2(t.y - b.y, t.x - b.x);
           let da = want - cur; da = Math.atan2(Math.sin(da), Math.cos(da));
-          const na = cur + clamp(da, -5 * dt, 5 * dt);
+          const na = cur + clamp(da, -turn * dt, turn * dt);
           b.vx = Math.cos(na) * sp; b.vy = Math.sin(na) * sp;
         }
       }
       b.x += b.vx * dt; b.y += b.vy * dt; b.life -= dt;
+      if (b.bounce > 0 && (b.x < 0 || b.x > W || b.y < 0 || b.y > H)) {
+        // 跳弾：画面端で反射
+        if (b.x < 0 || b.x > W) b.vx = -b.vx; else b.vy = -b.vy;
+        b.x = clamp(b.x, 0, W); b.y = clamp(b.y, 0, H); b.bounce--; b.life += 0.4;
+      }
       if (b.x < -20 || b.x > W + 20 || b.y < -20 || b.y > H + 20) b.life = 0;
+      if (b.bounce > 0 && b.kind !== 3 && this.blocked(b.x, b.y)) {
+        if (!this.blocked(b.x - b.vx * dt, b.y)) b.vx = -b.vx; else b.vy = -b.vy;
+        b.x += b.vx * dt * 2; b.y += b.vy * dt * 2; b.bounce--; b.life += 0.4;
+      }
       if (b.kind !== 3 && this.blocked(b.x, b.y)) { b.life = 0; this.burst(b.x, b.y, b.color, 3, 80); if (b.aoe && !b.visual) this.explode(b); }
       if (b.life <= 0) continue;
       if (duel) {
@@ -645,12 +730,27 @@ export class Game {
         if (d2(b, e) < (b.r + e.r) ** 2) {
           b.hitIds.push(e.id);
           if (b.visual) { this.burst(b.x, b.y, b.color, 3, 80); e.flash = 0.08; }
-          else { this.damageEnemy(e, b.dmg, b.owner, b.crit); if (b.aoe) this.explode(b, e); }
+          else {
+            this.damageEnemy(e, b.dmg, b.owner, b.crit);
+            if (b.aoe) this.explode(b, e);
+            const fx = b.fx;
+            if (fx?.bu) { e.burn = Math.max(e.burn || 0, fx.bu); e.burnT = 3; e.burnOwner = b.owner; }
+            if (fx?.fr) { e.slow = Math.min(0.7, fx.fr); e.slowT = 2; }
+            if (fx?.sp && !b.child) {
+              const m = Math.min(8, fx.sp * 2), boost = fx.sp * 2 / m;
+              for (let k = 0; k < m; k++) {
+                const a = Math.atan2(b.vy, b.vx) + (k - (m - 1) / 2) * 0.5, sp = Math.hypot(b.vx, b.vy) * 0.8;
+                spawned.push({ x: b.x, y: b.y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, r: b.r * 0.7, dmg: b.dmg * 0.4 * boost, crit: false, pierce: 0,
+                  owner: b.owner, color: b.color, life: 0.5, hitIds: [e.id], kind: 0, aoe: 0, fx: null, child: true });
+              }
+            }
+          }
           if (b.pierce-- <= 0) { b.life = 0; break; }
         }
       }
     }
-    this.bullets = this.bullets.filter(b => b.life > 0);
+    this.bullets = this.bullets.filter(b => b.life > 0).concat(spawned);
+    if (this.bullets.length > 1500) this.bullets.splice(0, this.bullets.length - 1500);
     this.enemies = this.enemies.filter(e => e.hp > 0);
 
     for (const b of this.ebullets) {
@@ -670,6 +770,13 @@ export class Game {
     this.ebullets = this.ebullets.filter(b => b.life > 0);
   }
 
+  // 弾以外のダメージ。協力ゲストはホストへ依頼する
+  hitEnemy(e, dmg, owner) {
+    if (!this.isGuest) { this.damageEnemy(e, dmg, owner, false, true); return; }
+    e.flash = 0.08;
+    (this.pendingHits ||= []).push([e.id, +dmg.toFixed(1)]);
+  }
+
   // ミサイルの爆風
   explode(b, hit = null) {
     this.rings.push({ x: b.x, y: b.y, r: 10, max: b.aoe, color: b.color, life: 0.3 });
@@ -679,6 +786,9 @@ export class Game {
   damageEnemy(e, dmg, owner, crit, chained = false) {
     if (e.hp <= 0) return;
     e.hp -= dmg; e.flash = 0.08;
+    const src = this.players.find(p => p.id === owner);
+    if (src?.st.leech && src.alive && src.ctrl !== 'remote') src.hp = Math.min(src.maxHp, src.hp + dmg * src.st.leech);
+    if (src?.st.execute && !e.boss && e.hp > 0 && e.hp < e.maxHp * Math.min(0.5, src.st.execute)) { e.hp = 0; this.texts.push({ x: e.x, y: e.y - e.r, text: 'EXECUTE', life: 0.6, color: '#ff4d6d' }); }
     if (crit || e.boss) this.texts.push({ x: e.x + rand(-10, 10), y: e.y - e.r, text: Math.round(dmg) + (crit ? '!' : ''), life: 0.6, color: crit ? '#ffe66d' : '#fff' });
     sfx('hit');
     if (e.hp <= 0) this.killEnemy(e, owner);
@@ -729,10 +839,24 @@ export class Game {
       if (p.ctrl === 'local') this.banner('SHIELD!');
       return;
     }
-    p.hp -= dmg; p.inv = 0.6 * (1 + p.st.phase);
+    if (p.st.dodge && Math.random() < Math.min(0.75, p.st.dodge)) {
+      p.inv = 0.25; this.texts.push({ x: p.x, y: p.y - 24, text: 'MISS', life: 0.5, color: '#65f4ff' });
+      return;
+    }
+    dmg = Math.max(1, dmg - p.st.armor);
+    if (p.st.thorns && this.hasEnemies) {
+      for (const e of [...this.enemies]) if (Math.hypot(e.x - p.x, e.y - p.y) < 160 + e.r) this.hitEnemy(e, p.st.thorns, p.id);
+    }
+    p.hp -= dmg; p.inv = Math.min(3, 0.6 * (1 + p.st.phase));
     this.burst(p.x, p.y, '#ff4d6d', 8, 160);
     if (p.ctrl === 'local') { sfx('hurt'); this.shake = Math.max(this.shake, 7); this.hooks.onHurt?.(); }
     if (p.ctrl === 'local' && !this.firstHitWave) this.firstHitWave = this.wave || 1;
+    if (p.hp <= 0 && p.revives > 0) {
+      p.revives--; p.hp = p.maxHp * 0.5; p.inv = 2;
+      this.rings.push({ x: p.x, y: p.y, r: 10, max: 120, color: '#ffe66d', life: 0.45 });
+      if (p.ctrl === 'local') this.banner('SECOND WIND!');
+      return;
+    }
     if (p.hp <= 0) {
       p.hp = 0; p.alive = false;
       this.burst(p.x, p.y, p.color, 40, 300);
@@ -742,33 +866,72 @@ export class Game {
   }
 
   // ---------- 対戦ラウンド ----------
-  roundLost(loser) {
-    const winner = this.players.find(p => p !== loser);
-    if (!winner || !this.duel || this.duel.pause > 0) return;
-    this.duel.scores[winner.id]++;
-    const ws = this.duel.scores[winner.id];
-    if (ws >= ROUNDS_TO_WIN) {
+  // ラウンド判定は「最後の1人」まで。オンラインではホストが判定して全員に通知する
+  roundLost() { this.checkRound(); }
+
+  checkRound() {
+    if (!this.duel || this.duel.pause > 0 || this.over) return;
+    const alive = this.players.filter(p => p.alive);
+    if (alive.length > 1) return;
+    if (this.mode === 'online-duel' && !this.isHost) return;
+    const wid = alive[0]?.id || null;
+    this.send({ k: 'round', r: this.duel.round, w: wid });
+    this.applyRound(wid);
+  }
+
+  applyRound(wid) {
+    const winner = this.players.find(p => p.id === wid);
+    if (winner) this.duel.scores[winner.id] = (this.duel.scores[winner.id] || 0) + 1;
+    if (winner && this.duel.scores[winner.id] >= ROUNDS_TO_WIN) {
       const won = winner.ctrl === 'local';
       this.duel.pause = 99;
+      this.banner(`${winner.name} WINS!`);
       const gen = this.gen;
       setTimeout(() => { if (this.gen === gen) this.finish(won); }, 900);
       return;
     }
     this.duel.round++;
     this.duel.pause = 1.6;
-    this.banner(`${winner.name} WINS ROUND · ROUND ${this.duel.round}`);
-    const gen = this.gen;
+    this.banner(`${winner ? winner.name + ' WINS ROUND' : 'DRAW'} · ROUND ${this.duel.round}`);
+    const gen = this.gen, round = this.duel.round;
     setTimeout(() => {
       if (!this.running || this.gen !== gen) return;
-      for (const p of this.players) { p.hp = p.maxHp; p.alive = true; p.inv = 1; }
+      for (const p of this.players) { p.hp = p.maxHp; p.alive = true; p.inv = 1; p.spectator = false; }
       this.bullets = [];
       this.placePlayers();
-      // ラウンド毎に双方へ同じ強化を1つ付与（対戦にも成長要素）
-      const pool = UPGRADES.filter(u => !['auto', 'magnet', 'nova', 'regen'].includes(u.id));
-      const up = pool[(this.duel.round * 5) % pool.length]; // 両クライアントで同じ強化になるよう決定的に選ぶ
+      // ラウンド毎に全員へ同じ強化を1つ付与（対戦にも成長要素）
+      const pool = UPGRADES.filter(u => !u.pve && !u.coop && !['auto', 'magnet', 'nova', 'regen', 'nano', 'secondwind'].includes(u.id));
+      const up = pool[(round * 5) % pool.length]; // 全クライアントで同じ強化になるよう決定的に選ぶ
       for (const p of this.players) this.applyUpgradeTo(p, up);
-      this.banner(`ROUND ${this.duel.round} · 全員に ${up.name}`);
+      this.banner(`ROUND ${round} · 全員に ${up.name}`);
     }, 1100);
+  }
+
+  // 途中参加：プレイ中のゲームに新しいプレイヤーを加える
+  addPlayer(r) {
+    if (this.players.some(p => p.id === r.id)) return null;
+    const p = makePlayer({ id: r.id, name: r.name, ctrl: r.id === this.selfId ? 'local' : 'remote', color: PLAYER_COLORS[this.players.length % 10], x: W / 2, y: H / 2 });
+    applyLoadout(p, {});
+    if (this.duel) { this.duel.scores[p.id] = 0; p.alive = false; p.spectator = true; } // 対戦は次のラウンドから参加
+    this.players.push(p);
+    this.banner(`${r.name} が参加しました`);
+    return p;
+  }
+
+  // ホストが抜けたとき、残ったプレイヤーが敵の管理を引き継ぐ
+  promoteHost() {
+    if (this.isHost) return;
+    this.isHost = true;
+    for (const e of this.enemies) {
+      const def = ENEMIES[e.type] || ENEMIES.chaser;
+      e.x = e.tx ?? e.x; e.y = e.ty ?? e.y;
+      if (e.boss) Object.assign(e, { sp: e.sp || 70, dmg: e.dmg || 25, cd: 2, pat: e.pat || ['ring', 'spread', 'spiral'], patI: 0, spiral: 0, charge: 0, xp: 30, score: 1000 });
+      else Object.assign(e, { sp: e.sp || def.sp, dmg: e.dmg || def.dmg, cd: e.cd ?? rand(1, 2.5), xp: def.xp, score: def.score, side: e.side || 1 });
+      e.t ||= 0;
+    }
+    this.ebullets = this.ebullets.map(b => ({ ...b, life: 6 }));
+    if (!this.spawnLeft && !this.enemies.length) this.waveDelay = 2;
+    this.banner('ホストを引き継ぎました');
   }
 
   // ---------- 経験値 ----------
@@ -790,7 +953,7 @@ export class Game {
   gainXp(v) {
     const lead = this.local || this.players[0];
     if (!lead) return;
-    lead.xp += v * this.xpMul;
+    lead.xp += v * this.xpMul * (1 + lead.st.xpBonus);
     while (lead.xp >= lead.xpNext) {
       lead.xp -= lead.xpNext; lead.level++; lead.xpNext = Math.round(5 + lead.level * 3.2 + lead.level ** 1.5);
       for (const p of this.players) if (p !== lead && p.ctrl === 'ai') { this.applyUpgradeTo(p, pick(this.choicesFor(p, 1))); p.level = lead.level; }
@@ -803,7 +966,7 @@ export class Game {
   }
 
   choicesFor(p, n) {
-    const pool = UPGRADES.filter(u => (!u.max || (p.ups[u.id] || 0) < u.max) && (!u.coop || this.mode === 'ai-coop'));
+    const pool = UPGRADES.filter(u => (!u.max || (p.ups[u.id] || 0) < u.max) && (!u.coop || this.mode === 'ai-coop') && (!u.pve || this.hasEnemies));
     const out = [];
     // 最初のレベルアップではオートファイアを必ず候補に出す
     if (p.ctrl === 'local' && !p.st.auto && !p.autoOffered && n > 1) {
@@ -886,6 +1049,7 @@ export class Game {
       this.netTimer = 1 / 20;
       this.send({ k: 'p', id: me.id, x: Math.round(me.x), y: Math.round(me.y), a: +me.angle.toFixed(2), hp: Math.round(me.hp), m: me.maxHp, al: me.alive ? 1 : 0, lv: me.level, sh: me.shape });
     }
+    if (this.pendingHits?.length) { this.send({ k: 'hit', id: me?.id, h: this.pendingHits.slice(0, 60) }); this.pendingHits = []; }
     if (this.mode === 'online-coop' && this.isHost) {
       this.snapTimer -= dt;
       if (this.snapTimer <= 0) {
@@ -906,14 +1070,18 @@ export class Game {
       if (wasAlive && !p.alive) this.burst(p.x, p.y, p.color, 40, 300);
     } else if (msg.k === 'shot' && p && p.ctrl === 'remote') {
       for (const s of msg.b) this.bullets.push({ x: s[0], y: s[1], vx: s[2], vy: s[3], dmg: s[4], pierce: s[5], r: s[6], owner: p.id, color: p.color,
-        kind: s[7] || 0, aoe: s[8] || 0, life: s[9] ? s[9] / 100 : 1.4, hitIds: [],
+        kind: s[7] || 0, aoe: s[8] || 0, life: s[9] ? s[9] / 100 : 1.4, hitIds: [], fx: s[10] || null, bounce: s[10]?.bo || 0,
         visual: this.isGuest });
+    } else if (msg.k === 'hit' && this.isHost && this.mode === 'online-coop' && Array.isArray(msg.h)) {
+      for (const [id, dmg] of msg.h) { const e = this.enemies.find(x => x.id === id); if (e && dmg > 0 && dmg < 1e5) this.damageEnemy(e, dmg, msg.id, false, true); }
     } else if (msg.k === 'nova' && p && p.ctrl === 'remote') {
       this.rings.push({ x: msg.x, y: msg.y, r: 10, max: 260, color: p.color, life: 0.45 });
       this.applyNova(p.id, msg.x, msg.y, msg.d);
     } else if (msg.k === 'dead' && p && DUEL_MODES.has(this.mode)) {
       p.alive = false; p.hp = 0;
-      this.roundLost(p);
+      this.checkRound();
+    } else if (msg.k === 'round' && this.duel && !this.isHost && msg.r === this.duel.round) {
+      this.applyRound(msg.w);
     } else if (msg.k === 'w' && this.isGuest) {
       const map = new Map(this.enemies.map(e => [e.id, e]));
       const next = [];
@@ -944,12 +1112,11 @@ export class Game {
     if (i < 0) return;
     const [p] = this.players.splice(i, 1);
     this.burst(p.x, p.y, p.color, 30, 250);
-    if (this.mode === 'online-duel' && this.running) { this.duel.pause = 99; this.finish(true); }
-    // 協力のゲストは敵をホストに任せているため、ホストが抜けたら続行できない
-    if (this.mode === 'online-coop' && this.isGuest && this.running && i === 0) {
-      this.over = true; this.running = false;
-      this.result = { win: false, title: 'DISCONNECTED', sub: 'ホストが退出しました', mode: this.mode };
-      this.hooks.onOver?.(this.result);
+    if (this.duel) delete this.duel.scores[p.id];
+    if (this.mode === 'online-duel' && this.running) {
+      // 1人だけ残ったら勝利。それ以外は続行
+      if (this.players.length <= 1) { this.duel.pause = 99; this.finish(true); }
+      else this.checkRound();
     }
   }
 
@@ -1218,6 +1385,12 @@ export class Game {
     c.fillStyle = '#fff'; c.beginPath(); c.arc(2, 0, 4, 0, Math.PI * 2); c.fill();
     c.restore();
     if (p.lock && p.ctrl === 'local') { c.strokeStyle = 'rgba(255,230,109,.8)'; c.lineWidth = 2; c.beginPath(); c.arc(p.lock.x, p.lock.y, p.lock.r + 10, 0, Math.PI * 2); c.stroke(); }
+    if (p.st.orbit) {
+      const n = Math.min(p.st.orbit, 12);
+      c.fillStyle = p.color;
+      for (let k = 0; k < n; k++) { const a = p.orbA + k / n * Math.PI * 2; c.beginPath(); c.arc(p.x + Math.cos(a) * 70, p.y + Math.sin(a) * 70, 7, 0, Math.PI * 2); c.fill(); }
+    }
+    if (p.st.drone) { const k = (this.time * 2) % (Math.PI * 2); c.fillStyle = '#fff'; c.fillRect(p.x + Math.cos(k) * 34 - 4, p.y + Math.sin(k) * 34 - 4, 8, 8); }
     if (p.shield > 0) { c.strokeStyle = 'rgba(101,244,255,.7)'; c.lineWidth = 2; c.beginPath(); c.arc(p.x, p.y, p.r + 8, 0, Math.PI * 2); c.stroke(); }
     c.globalAlpha = 1;
     if (this.players.length > 1 || p.ctrl !== 'local') {
