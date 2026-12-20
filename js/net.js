@@ -1,6 +1,6 @@
 // マッチメイキングサーバーとの WebSocket 通信
 // 4.0: 切断時は自動で再接続し、同じグループ（ルーム）の同じ枠へ復帰する
-import { INFINITY } from './data.js?v=5.5.0';
+import { INFINITY } from './data.js?v=5.6.0';
 
 function baseUrl() {
   const q = new URLSearchParams(location.search).get('server');
@@ -13,6 +13,13 @@ function baseUrl() {
 export function serverUrl() {
   const u = baseUrl();
   return u + (u.includes('?') ? '&' : '?') + 'ed=' + (INFINITY ? 'infinity' : 'normal');
+}
+
+// 5.6: スリープ中のサーバーを先に起こしておく（タイトル画面を開いた時点で実行）
+export function warmServer() {
+  const http = baseUrl().replace(/^ws/, 'http').replace(/\?.*$/, '') + '/health';
+  const t0 = Date.now();
+  return fetch(http, { cache: 'no-store' }).then(r => r.ok ? Date.now() - t0 : Promise.reject()).catch(() => -1);
 }
 
 const RETRY_DELAYS = [500, 1000, 2000, 3000, 5000, 5000, 8000];
@@ -44,13 +51,13 @@ export class Net {
       const ws = new WebSocket(serverUrl());
       this.ws = ws;
       let welcomed = false;
-      const timer = setTimeout(() => { ws.close(); reject(new Error('サーバーに接続できません（起動に時間がかかる場合があります）')); }, 15000);
+      const timer = setTimeout(() => { ws.close(); reject(new Error('サーバーに接続できません（起動に時間がかかる場合があります）')); }, resume ? 15000 : 60000);
       ws.onopen = () => {
         this.lastPong = Date.now();
         clearInterval(this.pingTimer);
         this.pingTimer = setInterval(() => {
           if (Date.now() - this.lastPong > PONG_TIMEOUT) { ws.close(); return; } // 無応答 → 再接続へ
-          this.send({ type: 'ping', at: Date.now() });
+          this.send({ type: 'ping', at: Date.now(), rtt: this.ping });
         }, 3000);
       };
       ws.onerror = () => { clearTimeout(timer); if (!welcomed) reject(new Error('接続エラー')); };
@@ -72,7 +79,7 @@ export class Net {
           else { this.playerId = msg.playerId; this.token = msg.token; resolve(); }
           return;
         }
-        if (msg.type === 'pong') { this.lastPong = Date.now(); this.ping = Date.now() - msg.at; this.emit('ping', this.ping); return; }
+        if (msg.type === 'pong') { this.lastPong = Date.now(); this.ping = Date.now() - msg.at; this.jitter = Math.abs(this.ping - (this.lastRtt ?? this.ping)); this.lastRtt = this.ping; this.emit('ping', this.ping); return; }
         if (msg.type === 'resumed') {
           this.reconnecting = false;
           const q = this.outbox; this.outbox = [];

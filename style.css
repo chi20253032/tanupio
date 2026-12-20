@@ -179,3 +179,14 @@ select { font: inherit; color: var(--text); background: rgba(0,0,0,.4); border: 
 html[data-edition="infinity"] h1 span { color: #ffe66d; text-shadow: 0 0 18px #ffb703; }
 html[data-edition="infinity"] .title-panel { border-color: #ffe66d; box-shadow: 0 0 30px rgba(255,230,109,.25); }
 .inf-btn { border-color: #ffe66d !important; color: #ffe66d; }
+
+/* 5.6 オンライン改善 */
+.net-hud { font-size: 12px; padding: 2px 8px; border-radius: 10px; background: rgba(0,0,0,.45); }
+.net-hud.good { color: #7dffb0; } .net-hud.mid { color: #ffe66d; } .net-hud.bad { color: #ff4d6d; }
+.spectate { position: absolute; top: 64px; left: 50%; transform: translateX(-50%); background: rgba(0,0,0,.55); padding: 4px 12px; border-radius: 12px; font-size: 13px; pointer-events: auto; cursor: pointer; }
+.stamp-bar { display: flex; flex-wrap: wrap; gap: 4px; justify-content: center; margin: 6px 0; }
+#stampBar { position: absolute; left: 8px; top: 96px; flex-direction: column; pointer-events: auto; max-width: 110px; }
+.stamp-bar button { font-size: 12px; padding: 3px 8px; min-height: 0; }
+.roster .ready { color: #7dffb0; margin-left: 6px; font-size: 12px; }
+.roster .rtt { opacity: .6; margin-left: 6px; font-size: 11px; }
+.rank-list { max-height: 200px; overflow: auto; padding-left: 28px; font-size: 13px; text-align: left; }

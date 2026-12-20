@@ -1,8 +1,8 @@
 // ゲーム本体：シミュレーションと描画
 import { W, H, VIEW, SEASONS, RUSH_BOSSES, ENEMIES, UPGRADES, STAGES, HIDDEN_BOSS, PLAYER_COLORS,
-  WEAPONS, SHIPS, mapById, NEW_BOSSES, DAILY_GOAL, MAXTUNE_LEVEL, INF_VALUE, INFINITY } from './data.js?v=5.5.0';
-import { sfx } from './audio.js?v=5.5.0';
-import { aiControl } from './ai.js?v=5.5.0';
+  WEAPONS, SHIPS, mapById, NEW_BOSSES, DAILY_GOAL, MAXTUNE_LEVEL, INF_VALUE, INFINITY } from './data.js?v=5.6.0';
+import { sfx } from './audio.js?v=5.6.0';
+import { aiControl } from './ai.js?v=5.6.0';
 
 const rand = (a, b) => a + Math.random() * (b - a);
 const pick = arr => arr[Math.floor(Math.random() * arr.length)];
@@ -1259,12 +1259,27 @@ export class Game {
       this.snapTimer -= dt;
       if (this.snapTimer <= 0) {
         this.snapTimer = 1 / 15;
-        this.send({ k: 'w', e: this.enemies.slice(0, 120).map(e => [e.id, e.type, Math.round(e.x), Math.round(e.y), Math.round(e.hp), Math.round(e.maxHp), e.r, e.color, e.boss ? e.name : 0]),
+        // 通信量削減：1秒ごとに全情報、それ以外は新しい敵だけ全情報で他は位置とHPだけ
+        this.fullT = (this.fullT || 0) - 1 / 15;
+        const full = this.fullT <= 0; if (full) { this.fullT = 1; this.sentIds = new Set(); }
+        const num = v => (Math.abs(v) < 1e15 ? Math.round(v) : +v.toPrecision(6));
+        this.send({ k: 'w', e: this.enemies.slice(0, 120).map(e => {
+          if (this.sentIds.has(e.id)) return [e.id, Math.round(e.x), Math.round(e.y), num(e.hp)];
+          this.sentIds.add(e.id);
+          return [e.id, e.type, Math.round(e.x), Math.round(e.y), num(e.hp), num(e.maxHp), e.r, e.color, e.boss ? e.name : 0];
+        }), full,
           eb: this.ebullets.slice(0, 200).map(b => [Math.round(b.x), Math.round(b.y), Math.round(b.vx), Math.round(b.vy), b.r, b.dmg, b.tru || 0]),
           bf: this.boss?.inf ? [this.boss.beam ? +this.boss.beam.a.toFixed(3) : null, this.boss.beam?.warn || 0, this.boss.beam?.fire || 0, this.boss.hole, this.boss.phase, this.boss.shieldT] : 0,
           wave: this.wave, score: this.score, kills: this.kills, xp: this.xpPool });
       }
     }
+  }
+
+  // 通常版の対戦：あり得ない弾（数・威力・速度）は無視する（インフィニティは無制限）
+  saneVolley(V) {
+    if (INFINITY || !DUEL_MODES.has(this.mode)) return true;
+    const [, , , n, , back, side, dmg, sp] = V;
+    return n >= 0 && n <= 400 && back <= 200 && side <= 200 && dmg >= 0 && dmg <= 1e7 && sp <= 1e5;
   }
 
   onNet(msg) {
@@ -1274,12 +1289,12 @@ export class Game {
       p.tx = msg.x; p.ty = msg.y; p.angle = msg.a; p.hp = msg.hp; p.maxHp = msg.m; p.level = msg.lv; if (msg.sh) p.shape = msg.sh;
       const wasAlive = p.alive; p.alive = !!msg.al;
       if (wasAlive && !p.alive) this.burst(p.x, p.y, p.color, 40, 300);
-    } else if (msg.k === 'shot' && p && p.ctrl === 'remote') {
+    } else if (msg.k === 'shot' && p && p.ctrl === 'remote' && Array.isArray(msg.b) && (INFINITY || !DUEL_MODES.has(this.mode) || msg.b.every(s => s[4] <= 1e7))) {
       for (const s of msg.b) this.bullets.push({ x: s[0], y: s[1], vx: s[2], vy: s[3], dmg: s[4], pierce: s[5], r: s[6], owner: p.id, color: p.color,
         kind: s[7] || 0, aoe: s[8] || 0, life: s[9] ? s[9] / 100 : 1.4, hitIds: [], fx: s[10] || null, bounce: s[10]?.bo || 0,
         visual: this.isGuest });
     } else if (msg.k === 'vs' && p && p.ctrl === 'remote' && Array.isArray(msg.v)) {
-      for (const V of msg.v) if (Array.isArray(V) && V.length >= 15) this.spawnVolley(V, p, false);
+      for (const V of msg.v) if (Array.isArray(V) && V.length >= 15 && this.saneVolley(V)) this.spawnVolley(V, p, false);
     } else if (msg.k === 'hit' && this.isHost && this.mode === 'online-coop' && Array.isArray(msg.h)) {
       for (const [id, dmg] of msg.h) { const e = this.enemies.find(x => x.id === id); if (e && dmg > 0 && (INFINITY ? dmg <= 1e300 : dmg < 1e5)) this.damageEnemy(e, dmg, msg.id, false, true); }
     } else if (msg.k === 'nova' && p && p.ctrl === 'remote') {
@@ -1294,7 +1309,13 @@ export class Game {
       const map = new Map(this.enemies.map(e => [e.id, e]));
       const next = [];
       let boss = null;
-      for (const [id, type, x, y, hp, maxHp, r, color, bossName] of msg.e) {
+      for (const row of msg.e) {
+        if (row.length === 4) {
+          const e = map.get(row[0]); if (!e) continue;
+          if (row[3] < e.hp) e.flash = 0.08;
+          Object.assign(e, { tx: row[1], ty: row[2], hp: row[3] }); if (e.boss) boss = e; next.push(e); continue;
+        }
+        const [id, type, x, y, hp, maxHp, r, color, bossName] = row;
         let e = map.get(id);
         if (!e) e = { id, type, x, y, r, color, flash: 0, t: 0 };
         if (e.hp !== undefined && hp < e.hp) e.flash = 0.08;
@@ -1438,10 +1459,22 @@ export class Game {
     this.updateCamera(0, true);
   }
 
+  // 観戦：倒れている間は生きている味方・相手を追う（タップで切替）
+  spectateTarget() {
+    const alive = this.players.filter(p => p.alive && p !== this.local);
+    return alive.find(p => p.id === this.spectateId) || alive[0] || null;
+  }
+  nextSpectate() {
+    const alive = this.players.filter(p => p.alive && p !== this.local);
+    if (!alive.length) return;
+    const i = alive.findIndex(p => p.id === this.spectateTarget()?.id);
+    this.spectateId = alive[(i + 1) % alive.length].id;
+  }
+
   // カメラ：自分（観戦時は先頭のプレイヤー）を中心に追従
   updateCamera(dt, snap = false) {
     const c = this.canvas;
-    const f = (this.local?.alive ? this.local : this.players.find(p => p.alive) || this.local || this.players[0]) || { x: W / 2, y: H / 2 };
+    const f = (this.local?.alive ? this.local : this.spectateTarget() || this.local || this.players[0]) || { x: W / 2, y: H / 2 };
     if (this.camX === undefined || snap) { this.camX = f.x; this.camY = f.y; }
     const k = snap ? 1 : Math.min(1, dt * 8);
     this.camX += (f.x - this.camX) * k; this.camY += (f.y - this.camY) * k;
