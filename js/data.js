@@ -119,7 +119,9 @@ export const PERKS = [
 
 // ---------- 5.0: スペシャル商品 ----------
 export const MAXTUNE_LEVEL = 100;
+export const INF_VALUE = 1e250; // ∞チューンの「無限」（計算・通信が壊れない範囲の実質無限）
 export const SPECIALS = [
+  { id: 'inftune',   name: '∞ インフィニティチューン【最強】', cost: 50000, desc: '全ての強化とショップのパワーアップを∞にした状態でゲーム開始（攻撃力・HP・回避・会心・ノヴァなど。格納庫でON/OFF）' },
   { id: 'maxtune',   name: 'マキシマムチューン', cost: 20000, desc: '全ての強化をレベル100にした状態でゲーム開始（格納庫でON/OFF）' },
   { id: 'omegapack', name: 'オメガパック',       cost: 18000, desc: 'OMEGA・オメガキャノン・NEON SANCTUM・マキシマムチューン・オメガコアLv10 のセット（約40%お得）',
     items: ['omega', 'omegacannon', 'sanctum', 'maxtune'], perks: { omega: 10 } },

@@ -1,10 +1,10 @@
 // 画面遷移・HUD・オンラインロビー
-import { Game, MODE_NAMES, SAVE_MODES } from './game.js?v=5.3.1';
+import { Game, MODE_NAMES, SAVE_MODES } from './game.js?v=5.4.0';
 import { STAGES, UPGRADES, ENEMIES, SEASONS, activeSeason, nextSeason, jstMonthDay,
-  WEAPONS, SHIPS, MAPS, ACHIEVEMENTS, PERKS, DAILY_MODS, DAILY_GOAL, SPECIALS, INFINITY, STORE_PREFIX } from './data.js?v=5.3.1';
-import { setupInput } from './input.js?v=5.3.1';
-import { sfx, isSoundOn, setSound } from './audio.js?v=5.3.1';
-import { Net } from './net.js?v=5.3.1';
+  WEAPONS, SHIPS, MAPS, ACHIEVEMENTS, PERKS, DAILY_MODS, DAILY_GOAL, SPECIALS, INFINITY, STORE_PREFIX } from './data.js?v=5.4.0';
+import { setupInput } from './input.js?v=5.4.0';
+import { sfx, isSoundOn, setSound } from './audio.js?v=5.4.0';
+import { Net } from './net.js?v=5.4.0';
 
 const $ = id => document.getElementById(id);
 const TEST = new URLSearchParams(location.search).has('test');
@@ -26,7 +26,7 @@ function loadProfile() {
 }
 let profile = loadProfile();
 const saveProfile = () => store.set('profile', profile);
-const loadout = () => ({ ship: profile.sel.ship, weapon: profile.sel.weapon, perks: { ...profile.perks }, maxTune: !!profile.sel.maxTune && profile.owned.includes('maxtune') });
+const loadout = () => ({ ship: profile.sel.ship, weapon: profile.sel.weapon, perks: { ...profile.perks }, maxTune: !!profile.sel.maxTune && profile.owned.includes('maxtune'), infTune: !!profile.sel.infTune && profile.owned.includes('inftune') });
 // インフィニティ版は全商品無料
 const price = c => (INFINITY ? 0 : c);
 const nameOf = id => [...SHIPS, ...WEAPONS, ...MAPS].find(x => x.id === id)?.name || id;
@@ -73,7 +73,7 @@ function renderBest() {
 }
 function renderProfile() {
   $('coins').textContent = `◎ ${profile.coins}`;
-  $('loadoutInfo').textContent = `${nameOf(profile.sel.ship)} / ${nameOf(profile.sel.weapon)} / ${nameOf(profile.sel.map)}${loadout().maxTune ? ' / 全強化Lv100' : ''}`;
+  $('loadoutInfo').textContent = `${nameOf(profile.sel.ship)} / ${nameOf(profile.sel.weapon)} / ${nameOf(profile.sel.map)}${loadout().infTune ? ' / 全強化∞' : loadout().maxTune ? ' / 全強化Lv100' : ''}`;
   const d = dailyFor(), mod = DAILY_MODS.find(m => m.id === d.mod);
   const done = profile.daily.date === d.date && profile.daily.done;
   $('dailySub').textContent = `${mod.name}・${nameOf(d.map)}・WAVE ${DAILY_GOAL} ${done ? '✓ 達成済み' : `報酬 ◎${DAILY_REWARD}`}`;
@@ -293,11 +293,12 @@ function renderHangar() {
   if (hangarTab === 'special') {
     for (const sp of SPECIALS) {
       const cost = price(sp.cost);
-      if (sp.id === 'maxtune') {
-        const own = profile.owned.includes('maxtune'), on = !!profile.sel.maxTune;
+      if (sp.id === 'maxtune' || sp.id === 'inftune') {
+        const key = sp.id === 'maxtune' ? 'maxTune' : 'infTune';
+        const own = profile.owned.includes(sp.id), on = !!profile.sel[key];
         add(`<b>${sp.name}${own ? (on ? '（ON）' : '（OFF）') : ''}</b><small>${sp.desc}</small>`, (own && on ? 'sel ' : '') + (own ? '' : 'locked'),
           own ? (on ? 'OFFにする' : 'ONにする') : `購入 ◎${cost}`,
-          () => { if (!own) { if (profile.coins < cost) return; profile.coins -= cost; profile.owned.push('maxtune'); profile.sel.maxTune = true; } else profile.sel.maxTune = !on; saveProfile(); },
+          () => { if (!own) { if (profile.coins < cost) return; profile.coins -= cost; profile.owned.push(sp.id); profile.sel[key] = true; } else profile.sel[key] = !on; saveProfile(); },
           !own && profile.coins < cost);
         continue;
       }
@@ -410,7 +411,7 @@ async function apply3D() {
     status.textContent = '3Dエンジンを読み込み中…';
     try {
       c3.hidden = false;
-      const { create3D } = await import('./render3d.js?v=5.3.1');
+      const { create3D } = await import('./render3d.js?v=5.4.0');
       // WebGPU が使えない場合は WebGL2 で再試行
       game.r3d = await create3D(c3).catch(() => create3D(c3, { forceWebGL: true }));
     } catch (e) {

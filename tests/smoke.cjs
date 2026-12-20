@@ -582,6 +582,25 @@ const snap = page => page.evaluate(() => window.__NEON_TEST__.snapshot());
     await inf.locator('#over').waitFor({ state: 'visible' });
     assert.equal(await inf.locator('#overTitle').textContent(), 'INFINITY CLEARED');
     assert.ok((await inf.evaluate(() => window.__NEON_TEST__.profile())).ach.infinity, '∞実績');
+    // ∞インフィニティチューン（無料で購入→全強化∞）
+    await inf.locator('#toMenu').click();
+    await inf.locator('#hangarBtn').click();
+    await inf.locator('#hangar .tab[data-tab="special"]').click();
+    await inf.locator('#hangarList .shop-item', { hasText: 'インフィニティチューン' }).locator('button').click();
+    assert.ok((await inf.evaluate(() => window.__NEON_TEST__.profile())).sel.infTune, '∞チューンON');
+    await inf.locator('.back:visible').click();
+    await inf.locator('#survival').click();
+    await inf.locator('#hud').waitFor({ state: 'visible' });
+    const it = await inf.evaluate(() => {
+      const t = window.__NEON_TEST__, g = t.game, p = g.local;
+      t.manual(true); t.clearEnemies();
+      for (let i = 0; i < 10; i++) t.addEnemy('tank', p.x + Math.cos(i) * 300, p.y + Math.sin(i) * 300);
+      for (let i = 0; i < 60; i++) { g.paused = false; p.fireCd = 0; g.fire(p); g.update(1 / 60); g.render(); }
+      return { dmg: p.st.dmg, hp: p.maxHp, dodge: p.st.dodge, lv: p.ups.dmg, kills: g.kills, ok: Number.isFinite(p.hp) && p.alive };
+    });
+    assert.ok(it.dmg >= 1e250 && it.hp >= 1e250 && it.dodge >= 1 && it.lv === 100 && it.kills >= 10 && it.ok, JSON.stringify(it));
+    await inf.evaluate(() => { const t = window.__NEON_TEST__; t.manual(false); t.game.paused = false; document.getElementById('levelUp').hidden = true; });
+    await inf.locator('#btnPause').click(); await inf.locator('#quit').click();
     // 通常版の設定には影響しない
     assert.deepEqual(await page.evaluate(() => { const st = window.__NEON_TEST__.game.settings; return [!!st.fixedSpeed, !!st.noLevelUp]; }), [false, false]);
     assert.deepEqual(inf.errors, [], 'インフィニティでエラー');
