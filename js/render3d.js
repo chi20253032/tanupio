@@ -1,6 +1,6 @@
 // Three.js による 3D 描画（WebGPU 対応環境では WebGPU、それ以外は WebGL2）
 // ゲームロジックは 2D のまま。ワールド座標 (x, y) を 3D の (X, Z) 平面に写す。
-import { W, H, VIEW } from './data.js?v=5.2.0';
+import { W, H, VIEW } from './data.js?v=5.2.1';
 
 // ?three=URL で読み込み元を差し替え可能（検証用）
 const THREE_URL = new URLSearchParams(location.search).get('three') || 'https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.webgpu.js';

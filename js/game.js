@@ -1,8 +1,8 @@
 // ゲーム本体：シミュレーションと描画
 import { W, H, VIEW, SEASONS, RUSH_BOSSES, ENEMIES, UPGRADES, STAGES, HIDDEN_BOSS, PLAYER_COLORS,
-  WEAPONS, SHIPS, mapById, NEW_BOSSES, DAILY_GOAL, MAXTUNE_LEVEL, INFINITY } from './data.js?v=5.2.0';
-import { sfx } from './audio.js?v=5.2.0';
-import { aiControl } from './ai.js?v=5.2.0';
+  WEAPONS, SHIPS, mapById, NEW_BOSSES, DAILY_GOAL, MAXTUNE_LEVEL, INFINITY } from './data.js?v=5.2.1';
+import { sfx } from './audio.js?v=5.2.1';
+import { aiControl } from './ai.js?v=5.2.1';
 
 const rand = (a, b) => a + Math.random() * (b - a);
 const pick = arr => arr[Math.floor(Math.random() * arr.length)];

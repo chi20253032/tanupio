@@ -8,7 +8,8 @@ html = html
   .replace('<html lang="ja">', '<html lang="ja" data-edition="infinity">')
   .replace('<title>TANUPIO: NEON ARENA</title>', '<title>TANUPIO: NEON ARENA ∞ INFINITY</title>')
   .replace(/href="style\.css/g, 'href="../style.css')
-  .replace(/src="js\//g, 'src="../js/');
+  .replace(/src="js\//g, 'src="../js/')
+  .replace("fetch('version.json", "fetch('../version.json");
 if (!html.includes('data-edition="infinity"') || !html.includes('../js/main.js')) throw new Error('infinity build failed');
 fs.mkdirSync(path.join(root, 'infinity'), { recursive: true });
 // コメントは doctype の後ろに置く（前に置くと互換モードになる）

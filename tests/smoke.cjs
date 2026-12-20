@@ -516,6 +516,13 @@ const snap = page => page.evaluate(() => window.__NEON_TEST__.snapshot());
     assert.equal(fs.lv2, fs.lv, 'レベルアップ無効が効かない');
     assert.ok(!fs.choosing, 'レベルアップ画面が出た');
     assert.equal(fs.ups, 100, 'マキシマムチューンは維持');
+    // 5.2.1: 古いページを開いても最新版へ自動で切り替わる
+    await inf.route('**/version.json*', r => r.fulfill({ contentType: 'application/json', body: '{"version":"9.9.9"}' }));
+    await inf.goto(URL.replace('/?', '/infinity/?'));
+    await inf.waitForURL(/[?&]v=9\.9\.9/, { timeout: 5000 });
+    await inf.waitForTimeout(800);
+    assert.match(inf.url(), /v=9\.9\.9/); // 2回目はリロードしない（無限ループ防止）
+    await inf.unroute('**/version.json*');
     // 5.2: インフィニティ専用ボス
     await inf.evaluate(() => { const t = window.__NEON_TEST__; t.manual(false); t.game.stop(); });
     await inf.goto(URL.replace('/?', '/infinity/?')); await inf.locator('#menu').waitFor({ state: 'visible' });
