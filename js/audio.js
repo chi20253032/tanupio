@@ -1,4 +1,4 @@
-import { STORE_PREFIX } from './data.js?v=5.4.0';
+import { STORE_PREFIX } from './data.js?v=5.5.0';
 // Web Audio で合成する効果音（外部ファイル不要）
 let ctx = null;
 let enabled = true;

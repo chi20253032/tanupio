@@ -601,6 +601,26 @@ const snap = page => page.evaluate(() => window.__NEON_TEST__.snapshot());
     assert.ok(it.dmg >= 1e250 && it.hp >= 1e250 && it.dodge >= 1 && it.lv === 100 && it.kills >= 10 && it.ok, JSON.stringify(it));
     await inf.evaluate(() => { const t = window.__NEON_TEST__; t.manual(false); t.game.paused = false; document.getElementById('levelUp').hidden = true; });
     await inf.locator('#btnPause').click(); await inf.locator('#quit').click();
+    // ∞コアブレイカー
+    await inf.locator('#hangarBtn').click();
+    await inf.locator('#hangar .tab[data-tab="special"]').click();
+    await inf.locator('#hangarList .shop-item', { hasText: 'コアブレイカー' }).locator('button').click();
+    await inf.locator('.back:visible').click();
+    await inf.locator('#infRaid').click();
+    await inf.locator('#hud').waitFor({ state: 'visible' });
+    const br = await inf.evaluate(() => {
+      const t = window.__NEON_TEST__, g = t.game, p = g.local;
+      t.manual(true);
+      for (let i = 0; i < 200 && !g.boss; i++) { g.paused = false; g.update(1 / 60); }
+      const b = g.boss, r = { breaker: p.breaker, minTime: b.minTime };
+      b.shieldT = 2; g.damageEnemy(b, 1, p.id); r.pierceShield = b.dpsAcc > 0;
+      g.godMode = false; p.maxHp = p.hp = 1000; p.tinv = 0; g.hurtPlayer(p, 0, b.x, b.y, 0.1); r.taken = 1000 - p.hp; g.godMode = true;
+      p.x = b.x + 500; p.y = b.y; b.hole = 2; g.infBossFx(b, 0.1); r.pulled = p.x < b.x + 499;
+      return r;
+    });
+    assert.deepEqual(br, { breaker: true, minTime: 20, pierceShield: true, taken: 50, pulled: false });
+    await inf.evaluate(() => { const t = window.__NEON_TEST__; t.manual(false); t.game.paused = false; document.getElementById('levelUp').hidden = true; });
+    await inf.locator('#btnPause').click(); await inf.locator('#quit').click();
     // 通常版の設定には影響しない
     assert.deepEqual(await page.evaluate(() => { const st = window.__NEON_TEST__.game.settings; return [!!st.fixedSpeed, !!st.noLevelUp]; }), [false, false]);
     assert.deepEqual(inf.errors, [], 'インフィニティでエラー');

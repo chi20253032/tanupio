@@ -1,10 +1,10 @@
 // 画面遷移・HUD・オンラインロビー
-import { Game, MODE_NAMES, SAVE_MODES } from './game.js?v=5.4.0';
+import { Game, MODE_NAMES, SAVE_MODES } from './game.js?v=5.5.0';
 import { STAGES, UPGRADES, ENEMIES, SEASONS, activeSeason, nextSeason, jstMonthDay,
-  WEAPONS, SHIPS, MAPS, ACHIEVEMENTS, PERKS, DAILY_MODS, DAILY_GOAL, SPECIALS, INFINITY, STORE_PREFIX } from './data.js?v=5.4.0';
-import { setupInput } from './input.js?v=5.4.0';
-import { sfx, isSoundOn, setSound } from './audio.js?v=5.4.0';
-import { Net } from './net.js?v=5.4.0';
+  WEAPONS, SHIPS, MAPS, ACHIEVEMENTS, PERKS, DAILY_MODS, DAILY_GOAL, SPECIALS, INFINITY, STORE_PREFIX } from './data.js?v=5.5.0';
+import { setupInput } from './input.js?v=5.5.0';
+import { sfx, isSoundOn, setSound } from './audio.js?v=5.5.0';
+import { Net } from './net.js?v=5.5.0';
 
 const $ = id => document.getElementById(id);
 const TEST = new URLSearchParams(location.search).has('test');
@@ -26,7 +26,7 @@ function loadProfile() {
 }
 let profile = loadProfile();
 const saveProfile = () => store.set('profile', profile);
-const loadout = () => ({ ship: profile.sel.ship, weapon: profile.sel.weapon, perks: { ...profile.perks }, maxTune: !!profile.sel.maxTune && profile.owned.includes('maxtune'), infTune: !!profile.sel.infTune && profile.owned.includes('inftune') });
+const loadout = () => ({ ship: profile.sel.ship, weapon: profile.sel.weapon, perks: { ...profile.perks }, maxTune: !!profile.sel.maxTune && profile.owned.includes('maxtune'), infTune: !!profile.sel.infTune && profile.owned.includes('inftune'), breaker: !!profile.sel.breaker && profile.owned.includes('breaker') });
 // インフィニティ版は全商品無料
 const price = c => (INFINITY ? 0 : c);
 const nameOf = id => [...SHIPS, ...WEAPONS, ...MAPS].find(x => x.id === id)?.name || id;
@@ -292,9 +292,10 @@ function renderHangar() {
   }
   if (hangarTab === 'special') {
     for (const sp of SPECIALS) {
+      if (sp.id === 'breaker' && !INFINITY) continue; // ∞ボスはインフィニティ版だけ
       const cost = price(sp.cost);
-      if (sp.id === 'maxtune' || sp.id === 'inftune') {
-        const key = sp.id === 'maxtune' ? 'maxTune' : 'infTune';
+      if (sp.id === 'maxtune' || sp.id === 'inftune' || sp.id === 'breaker') {
+        const key = { maxtune: 'maxTune', inftune: 'infTune', breaker: 'breaker' }[sp.id];
         const own = profile.owned.includes(sp.id), on = !!profile.sel[key];
         add(`<b>${sp.name}${own ? (on ? '（ON）' : '（OFF）') : ''}</b><small>${sp.desc}</small>`, (own && on ? 'sel ' : '') + (own ? '' : 'locked'),
           own ? (on ? 'OFFにする' : 'ONにする') : `購入 ◎${cost}`,
@@ -411,7 +412,7 @@ async function apply3D() {
     status.textContent = '3Dエンジンを読み込み中…';
     try {
       c3.hidden = false;
-      const { create3D } = await import('./render3d.js?v=5.4.0');
+      const { create3D } = await import('./render3d.js?v=5.5.0');
       // WebGPU が使えない場合は WebGL2 で再試行
       game.r3d = await create3D(c3).catch(() => create3D(c3, { forceWebGL: true }));
     } catch (e) {
