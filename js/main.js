@@ -1,16 +1,16 @@
 // 画面遷移・HUD・オンラインロビー
-import { Game, MODE_NAMES, SAVE_MODES } from './game.js?v=4.0.0';
+import { Game, MODE_NAMES, SAVE_MODES } from './game.js?v=5.0.0';
 import { STAGES, UPGRADES, ENEMIES, SEASONS, activeSeason, nextSeason, jstMonthDay,
-  WEAPONS, SHIPS, MAPS, ACHIEVEMENTS, PERKS, DAILY_MODS, DAILY_GOAL } from './data.js?v=4.0.0';
-import { setupInput } from './input.js?v=4.0.0';
-import { sfx, isSoundOn, setSound } from './audio.js?v=4.0.0';
-import { Net } from './net.js?v=4.0.0';
+  WEAPONS, SHIPS, MAPS, ACHIEVEMENTS, PERKS, DAILY_MODS, DAILY_GOAL, SPECIALS, INFINITY, STORE_PREFIX } from './data.js?v=5.0.0';
+import { setupInput } from './input.js?v=5.0.0';
+import { sfx, isSoundOn, setSound } from './audio.js?v=5.0.0';
+import { Net } from './net.js?v=5.0.0';
 
 const $ = id => document.getElementById(id);
 const TEST = new URLSearchParams(location.search).has('test');
 const store = {
-  get(k, d) { try { const v = localStorage.getItem('neon.' + k); return v == null ? d : JSON.parse(v); } catch { return d; } },
-  set(k, v) { try { localStorage.setItem('neon.' + k, JSON.stringify(v)); } catch {} },
+  get(k, d) { try { const v = localStorage.getItem(STORE_PREFIX + k); return v == null ? d : JSON.parse(v); } catch { return d; } },
+  set(k, v) { try { localStorage.setItem(STORE_PREFIX + k, JSON.stringify(v)); } catch {} },
 };
 
 // ---------- 3.0: プロフィール（コイン・所持品・実績） ----------
@@ -19,14 +19,16 @@ function loadProfile() {
   const d = store.get('profile', {});
   return {
     coins: d.coins || 0, owned: [...new Set([...FREE, ...(d.owned || [])])],
-    sel: { ship: 'vanguard', weapon: 'blaster', map: 'grid', ...(d.sel || {}) },
+    sel: { ship: 'vanguard', weapon: 'blaster', map: 'grid', maxTune: false, ...(d.sel || {}) },
     perks: d.perks || {}, ach: d.ach || {}, stats: { kills: 0, bosses: 0, runs: 0, ...(d.stats || {}) },
     daily: d.daily || { date: '', done: false },
   };
 }
 let profile = loadProfile();
 const saveProfile = () => store.set('profile', profile);
-const loadout = () => ({ ship: profile.sel.ship, weapon: profile.sel.weapon, perks: { ...profile.perks } });
+const loadout = () => ({ ship: profile.sel.ship, weapon: profile.sel.weapon, perks: { ...profile.perks }, maxTune: !!profile.sel.maxTune && profile.owned.includes('maxtune') });
+// インフィニティ版は全商品無料
+const price = c => (INFINITY ? 0 : c);
 const nameOf = id => [...SHIPS, ...WEAPONS, ...MAPS].find(x => x.id === id)?.name || id;
 
 // 日本時間の日付で決まるデイリーチャレンジ
@@ -34,8 +36,9 @@ function jstDate() { const d = new Date(Date.now() + 9 * 3600e3); return d.toISO
 function hash(str) { let h = 2166136261; for (const c of str) h = Math.imul(h ^ c.charCodeAt(0), 16777619); return h >>> 0; }
 function dailyFor(date = jstDate()) {
   const h = hash(date);
-  return { date, mod: DAILY_MODS[h % DAILY_MODS.length].id, map: MAPS[(h >>> 4) % MAPS.length].id,
-    ship: SHIPS[(h >>> 8) % SHIPS.length].id, weapon: WEAPONS[(h >>> 12) % WEAPONS.length].id };
+  const ms = MAPS.filter(x => !x.best), ss = SHIPS.filter(x => !x.best), ws = WEAPONS.filter(x => !x.best); // 最強アイテムは日替わりに出さない
+  return { date, mod: DAILY_MODS[h % DAILY_MODS.length].id, map: ms[(h >>> 4) % ms.length].id,
+    ship: ss[(h >>> 8) % ss.length].id, weapon: ws[(h >>> 12) % ws.length].id };
 }
 const DAILY_REWARD = 300;
 
@@ -47,6 +50,7 @@ const game = new Game(canvas, {
   onBanner: showBanner,
   onLevelUp: showLevelUp,
   onOver: showOver,
+  onAutoLow: () => { store.set('settings', game.settings); },
   onHurt: () => { const f = $('hurtFlash'); f.classList.add('on'); setTimeout(() => f.classList.remove('on'), 60); },
 });
 const tickInput = setupInput(game, canvas, togglePause);
@@ -69,7 +73,7 @@ function renderBest() {
 }
 function renderProfile() {
   $('coins').textContent = `◎ ${profile.coins}`;
-  $('loadoutInfo').textContent = `${nameOf(profile.sel.ship)} / ${nameOf(profile.sel.weapon)} / ${nameOf(profile.sel.map)}`;
+  $('loadoutInfo').textContent = `${nameOf(profile.sel.ship)} / ${nameOf(profile.sel.weapon)} / ${nameOf(profile.sel.map)}${loadout().maxTune ? ' / 全強化Lv100' : ''}`;
   const d = dailyFor(), mod = DAILY_MODS.find(m => m.id === d.mod);
   const done = profile.daily.date === d.date && profile.daily.done;
   $('dailySub').textContent = `${mod.name}・${nameOf(d.map)}・WAVE ${DAILY_GOAL} ${done ? '✓ 達成済み' : `報酬 ◎${DAILY_REWARD}`}`;
@@ -227,7 +231,7 @@ function showOver(r) {
 // 報酬：コイン・累計・実績・デイリー
 function awardRun(r) {
   const lines = [];
-  let coins = Math.round((r.coins || 0) * (1 + 0.15 * (profile.perks.coin || 0)));
+  let coins = Math.round((r.coins || 0) * (1 + 0.15 * (profile.perks.coin || 0) + 0.1 * (profile.perks.omega || 0)));
   if (r.mode === 'demo') coins = 0;
   profile.stats.kills += r.kills || 0;
   profile.stats.bosses += r.bossKills || 0;
@@ -250,6 +254,20 @@ function awardRun(r) {
   r.coinsGained = coins; r.achievements = lines.length;
 }
 
+// ---------- エディション（通常版 / インフィニティ） ----------
+if (INFINITY) {
+  document.title = 'TANUPIO: NEON ARENA ∞ INFINITY';
+  document.querySelector('h1').innerHTML = '<span>TANUPIO ∞</span>NEON ARENA INFINITY';
+  $('qmHead').textContent = 'クイックマッチ（人数を選べる）';
+  $('grpHead').textContent = 'グループで遊ぶ（人数無制限・モードはあとで選択）';
+  document.querySelector('label:has(input[value=duel][name=onlineMode])').lastChild.textContent = ' 対戦';
+  document.querySelector('label:has(input[value=coop][name=onlineMode])').lastChild.textContent = ' 協力';
+  document.querySelector('.tag').textContent = '全商品無料・上限なし・制限なし（通常版とはデータもオンラインも別）';
+}
+$('editionLink').textContent = INFINITY ? '← 通常版へ' : '∞ インフィニティ版（全部無料）へ';
+$('editionLink').href = INFINITY ? '../' : './infinity/';
+$('quickSizeRow').hidden = !INFINITY;
+
 // ---------- 格納庫 ----------
 let hangarTab = 'ships';
 function renderHangar() {
@@ -264,9 +282,33 @@ function renderHangar() {
   };
   if (hangarTab === 'perks') {
     for (const pk of PERKS) {
-      const lv = profile.perks[pk.id] || 0, max = lv >= pk.max, cost = pk.cost(lv);
+      const lv = profile.perks[pk.id] || 0, max = lv >= pk.max, cost = price(pk.cost(lv));
       add(`<b>${pk.name} Lv${lv}${Number.isFinite(pk.max) ? '/' + pk.max : '（上限なし）'}</b><small>${pk.desc}</small>`, '', max ? 'MAX' : `強化 ◎${cost}`,
         () => { if (profile.coins < cost) return; profile.coins -= cost; profile.perks[pk.id] = lv + 1; saveProfile(); }, max || profile.coins < cost);
+    }
+    return;
+  }
+  if (hangarTab === 'special') {
+    for (const sp of SPECIALS) {
+      const cost = price(sp.cost);
+      if (sp.id === 'maxtune') {
+        const own = profile.owned.includes('maxtune'), on = !!profile.sel.maxTune;
+        add(`<b>${sp.name}${own ? (on ? '（ON）' : '（OFF）') : ''}</b><small>${sp.desc}</small>`, (own && on ? 'sel ' : '') + (own ? '' : 'locked'),
+          own ? (on ? 'OFFにする' : 'ONにする') : `購入 ◎${cost}`,
+          () => { if (!own) { if (profile.coins < cost) return; profile.coins -= cost; profile.owned.push('maxtune'); profile.sel.maxTune = true; } else profile.sel.maxTune = !on; saveProfile(); },
+          !own && profile.coins < cost);
+        continue;
+      }
+      const have = sp.items.every(id => profile.owned.includes(id)) && (profile.perks.omega || 0) >= sp.perks.omega;
+      add(`<b>${sp.name}</b><small>${sp.desc}</small>`, have ? 'sel' : '', have ? '購入済み' : `購入 ◎${cost}`,
+        () => {
+          if (profile.coins < cost) return;
+          profile.coins -= cost;
+          for (const id of sp.items) if (!profile.owned.includes(id)) profile.owned.push(id);
+          for (const [k, v] of Object.entries(sp.perks)) profile.perks[k] = Math.max(profile.perks[k] || 0, v);
+          Object.assign(profile.sel, { ship: 'omega', weapon: 'omegacannon', map: 'sanctum', maxTune: true });
+          saveProfile();
+        }, have || profile.coins < cost);
     }
     return;
   }
@@ -281,11 +323,11 @@ function renderHangar() {
     const extra = it.stats ? `<small>${it.stats}</small>` : '';
     const color = it.color ? `<span style="color:${it.color}">■</span> ` : '';
     add(`<b>${color}${it.name}</b><small>${it.desc}</small>${extra}`, (sel ? 'sel ' : '') + (own ? '' : 'locked'),
-      sel ? '使用中' : own ? '選択する' : `購入 ◎${it.cost}`,
+      sel ? '使用中' : own ? '選択する' : `購入 ◎${price(it.cost)}`,
       () => {
-        if (!own) { if (profile.coins < it.cost) return; profile.coins -= it.cost; profile.owned.push(it.id); }
+        if (!own) { if (profile.coins < price(it.cost)) return; profile.coins -= price(it.cost); profile.owned.push(it.id); }
         profile.sel[key] = it.id; saveProfile();
-      }, sel || (!own && profile.coins < it.cost));
+      }, sel || (!own && profile.coins < price(it.cost)));
   }
 }
 document.querySelectorAll('#hangar .tab').forEach(t => t.onclick = () => { hangarTab = t.dataset.tab; renderHangar(); });
@@ -346,6 +388,7 @@ Object.assign(game.settings, store.get('settings', {}));
 function syncSettings() {
   $('set3d').setAttribute('aria-checked', String(game.settings.graphics3D));
   $('setAutoAim').setAttribute('aria-checked', String(game.settings.autoAim));
+  $('setAutoLow').setAttribute('aria-checked', String(game.settings.autoLow !== false));
   $('setQuality').value = game.settings.quality;
   const online = !!net.ws && net.ws.readyState === 1;
   $('netDot').classList.toggle('offline', !online);
@@ -363,7 +406,7 @@ async function apply3D() {
     status.textContent = '3Dエンジンを読み込み中…';
     try {
       c3.hidden = false;
-      const { create3D } = await import('./render3d.js?v=4.0.0');
+      const { create3D } = await import('./render3d.js?v=5.0.0');
       // WebGPU が使えない場合は WebGL2 で再試行
       game.r3d = await create3D(c3).catch(() => create3D(c3, { forceWebGL: true }));
     } catch (e) {
@@ -386,6 +429,7 @@ $('settingsBtn').onclick = openSettings;
 $('btnSettings').onclick = openSettings;
 $('set3d').onclick = () => { game.settings.graphics3D = !game.settings.graphics3D; saveSettings(); apply3D(); };
 $('setAutoAim').onclick = () => { game.settings.autoAim = !game.settings.autoAim; saveSettings(); };
+$('setAutoLow').onclick = () => { game.settings.autoLow = game.settings.autoLow === false; saveSettings(); };
 $('setQuality').onchange = e => { game.settings.quality = e.target.value; saveSettings(); game.resize(); };
 $('setSound').onclick = () => { setSound(!isSoundOn()); syncSound(); };
 $('closeSettings').onclick = () => {
@@ -424,6 +468,7 @@ document.querySelectorAll('input[name=groupMode]').forEach(i => i.onchange = () 
   net.send({ type: 'set-mode', gameMode: room.gameMode });
   renderRoom();
 });
+const quickSize = () => (INFINITY ? Math.max(2, Math.floor(+$('quickSize').value || 2)) : 2);
 const onlineMode = () => document.querySelector('input[name=onlineMode]:checked').value;
 const myName = () => ($('playerName').value.trim() || 'PLAYER').slice(0, 16);
 $('playerName').value = store.get('name', '');
@@ -446,7 +491,7 @@ async function lastQuick() {
   lastNetAction = lastQuick;
   try {
     setLobbyBusy(true); await ensureNet();
-    net.send({ type: 'join', gameMode: onlineMode(), playerName: myName() });
+    net.send({ type: 'join', gameMode: onlineMode(), playerName: myName(), size: quickSize() });
     status(onlineMode() === 'coop' ? '協力相手を探しています…' : '対戦相手を探しています…');
     $('cancelMatch').hidden = false;
   } catch (e) { netFail(e); }
@@ -482,7 +527,7 @@ function renderRoom() {
   $('roomView').hidden = !room;
   if (!room) return;
   $('roomCode').textContent = room.code;
-  $('roomMode').textContent = `${room.gameMode === 'coop' ? '協力' : '対戦'}（${room.players.length}/${room.max || 10}人）`;
+  $('roomMode').textContent = `${room.gameMode === 'coop' ? '協力' : '対戦'}（${room.players.length}/${room.max == null || room.max > 1e6 ? '∞' : room.max}人）`;
   $('roster').innerHTML = room.players.map(p => `<li class="${p.away ? 'away' : ''}"><span>${escapeHtml(p.name)}${p.id === net.playerId ? '（あなた）' : ''}${p.away ? '（再接続待ち）' : ''}</span><span>${p.role === 'host' ? 'HOST' : ''}</span></li>`).join('');
   for (const i of document.querySelectorAll('input[name=groupMode]')) { i.checked = i.value === room.gameMode; i.disabled = !room.host; }
   $('modeHint').textContent = room.playing ? 'ゲーム進行中：開始されると途中参加します…' : room.host ? 'モードを選んで「ゲーム開始」' : 'ホストがモードを選んで開始するのを待っています…';
@@ -529,7 +574,7 @@ net.on('queued', () => status('対戦相手を探しています…'))
     room = null;
     const me = { id: m.playerId, name: myName() };
     const opp = m.opponent || { id: 'opponent', name: 'RIVAL' };
-    const roster = m.role === 'host' ? [me, opp] : [opp, me];
+    const roster = Array.isArray(m.players) ? m.players.map(p => ({ id: p.id, name: p.name })) : m.role === 'host' ? [me, opp] : [opp, me];
     beginOnline(m.gameMode === 'coop' ? 'online-coop' : 'online-duel', roster, m.role === 'host');
   })
   .on('room-created', m => { room = { code: m.code, host: true, players: m.players, gameMode: groupMode(), max: m.maxPlayers }; net.send({ type: 'set-mode', gameMode: room.gameMode }); status('グループを作成しました。招待コードを共有してください'); renderRoom(); })
@@ -561,7 +606,7 @@ net.on('queued', () => status('対戦相手を探しています…'))
     ul.innerHTML = m.rooms.length ? '' : '<li>公開中のルームはありません</li>';
     for (const r of m.rooms) {
       const li = document.createElement('li');
-      li.innerHTML = `<span>${escapeHtml(r.name)} · ${r.gameMode === 'coop' ? '協力' : '対戦'} ${r.players}/${r.maxPlayers}${r.playing ? ' · 進行中（途中参加可）' : ''}</span>`;
+      li.innerHTML = `<span>${escapeHtml(r.name)} · ${r.gameMode === 'coop' ? '協力' : '対戦'} ${r.players}/${r.maxPlayers == null || r.maxPlayers > 1e6 ? '∞' : r.maxPlayers}${r.playing ? ' · 進行中（途中参加可）' : ''}</span>`;
       const b = document.createElement('button'); b.className = 'small'; b.textContent = '参加';
       b.onclick = () => { $('joinCode').value = r.code; $('joinRoom').click(); };
       li.appendChild(b); ul.appendChild(li);

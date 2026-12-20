@@ -1,11 +1,18 @@
 // マッチメイキングサーバーとの WebSocket 通信
 // 4.0: 切断時は自動で再接続し、同じグループ（ルーム）の同じ枠へ復帰する
-export function serverUrl() {
+import { INFINITY } from './data.js?v=5.0.0';
+
+function baseUrl() {
   const q = new URLSearchParams(location.search).get('server');
   if (q) return q;
   const h = location.hostname;
   if (h === 'localhost' || h === '127.0.0.1' || h === '') return 'ws://127.0.0.1:10000';
   return 'wss://tanupio-matchmaking.onrender.com';
+}
+// エディションごとにサーバー内で完全に分かれる（通常版とインフィニティはマッチしない）
+export function serverUrl() {
+  const u = baseUrl();
+  return u + (u.includes('?') ? '&' : '?') + 'ed=' + (INFINITY ? 'infinity' : 'normal');
 }
 
 const RETRY_DELAYS = [500, 1000, 2000, 3000, 5000, 5000, 8000];

@@ -1,10 +1,11 @@
 {
   "name": "tanupio-neon-arena",
-  "version": "4.0.0",
+  "version": "5.0.0",
   "private": true,
   "scripts": {
     "start": "node server/matchmaking.cjs",
-    "test": "node tests/season-unit.mjs && node tests/server-smoke.cjs && node tests/smoke.cjs"
+    "test": "node scripts/build-infinity.cjs && node tests/season-unit.mjs && node tests/server-smoke.cjs && node tests/smoke.cjs",
+    "build": "node scripts/build-infinity.cjs"
   },
   "dependencies": {
     "ws": "8.18.3"
@@ -12,7 +13,7 @@
   "devDependencies": {
     "playwright": "1.56.1"
   },
-  "description": "TANUPIO NEON ARENA 1.4.0 — ten-player co-op, AI modes, seasonal raids, and network hardening",
+  "description": "TANUPIO NEON ARENA 5.0.0 — normal & infinity editions, uncapped upgrades, group online",
   "engines": {
     "node": ">=20"
   }

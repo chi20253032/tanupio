@@ -4,9 +4,9 @@ const WebSocket = require('ws');
 
 const URL = process.env.MATCH_URL || 'ws://127.0.0.1:10000';
 
-function client() {
+function client(ed) {
   return new Promise((resolve, reject) => {
-    const ws = new WebSocket(URL);
+    const ws = new WebSocket(URL + (ed ? '?ed=' + ed : ''));
     const inbox = [];
     const waiters = [];
     ws.on('message', raw => {
@@ -111,6 +111,30 @@ function client() {
   host.json({ type: 'leave' });
   const hm = await guests[1].next('room-host');
   assert.ok(hm.hostId);
+
+  // インフィニティ版：通常版とは別世界・人数無制限・クイックマッチの人数指定
+  const ih = await client('infinity');
+  ih.json({ type: 'create-room', playerName: 'IH' });
+  const ir = await ih.next('room-created');
+  assert.equal(ir.maxPlayers, null, 'インフィニティは無制限(null)');
+  const imembers = [];
+  for (let i = 0; i < 14; i++) { const m = await client('infinity'); m.json({ type: 'join-room', code: ir.code }); await m.next('room-joined'); imembers.push(m); }
+  const outsider = await client();
+  outsider.json({ type: 'join-room', code: ir.code });
+  assert.match((await outsider.next('room-error')).message, /見つかりません/, '通常版からインフィニティのグループに入れてしまう');
+  outsider.json({ type: 'list-rooms' });
+  assert.equal((await outsider.next('room-list')).rooms.some(r => r.code === ir.code), false);
+  const n1 = await client(), q = [await client('infinity'), await client('infinity'), await client('infinity')];
+  n1.json({ type: 'join', gameMode: 'duel', size: 3 });
+  for (const c of q) c.json({ type: 'join', gameMode: 'duel', size: 3 });
+  const qm = await Promise.all(q.map(c => c.next('matched')));
+  assert.ok(qm.every(m => m.players.length === 3 && m.code === qm[0].code), '3人クイックマッチ');
+  await assert.rejects(n1.next('matched'), /timeout/, '通常版とインフィニティがマッチした');
+  // 大きなデータ：インフィニティは通る
+  const big = 'x'.repeat(200 * 1024);
+  q[0].json({ type: 'game-data', data: { k: 'vs', pad: big } });
+  assert.equal((await q[1].next('game-data')).data.pad.length, big.length);
+  for (const c of [ih, outsider, n1, ...q, ...imembers]) c.close();
 
   // 不正メッセージでも落ちない
   extra.send('not json');

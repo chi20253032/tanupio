@@ -7,7 +7,7 @@
   <meta name="description" content="PC・タブレット・スマートフォン対応のネオンアクションシューター">
   <title>TANUPIO: NEON ARENA</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 16 16%22%3E%3Cpath d=%22M14 8 3 2l2 6-2 6z%22 fill=%22%234cc9f0%22/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="style.css?v=4.0.0">
+  <link rel="stylesheet" href="style.css?v=5.0.0">
 </head>
 <body>
   <canvas id="game3d" aria-hidden="true" hidden></canvas>
@@ -77,7 +77,8 @@
         <button id="soundToggle" class="toggle" role="switch" aria-checked="true">SOUND ON</button>
         <button id="helpBtn" class="toggle">操作方法</button>
         <button id="settingsBtn" class="toggle">⚙ 設定</button>
-        <span class="ver">v4.0.0</span>
+        <a id="editionLink" class="toggle edition-link" href="./infinity/"></a>
+        <span class="ver">v5.0.0</span>
       </div>
     </div>
   </section>
@@ -91,6 +92,7 @@
         <button data-tab="weapons" class="tab">武器</button>
         <button data-tab="maps" class="tab">マップ</button>
         <button data-tab="perks" class="tab">強化</button>
+        <button data-tab="special" class="tab">スペシャル</button>
         <button data-tab="ach" class="tab">実績</button>
       </div>
       <div id="hangarList" class="shop-list"></div>
@@ -115,7 +117,7 @@
       <h2>ONLINE PLAY</h2>
       <div id="lobby">
         <label class="field">名前 <input id="playerName" maxlength="16" placeholder="PLAYER"></label>
-        <h3 class="sub-h">グループで遊ぶ（最大10人・モードはあとで選択）</h3>
+        <h3 class="sub-h" id="grpHead">グループで遊ぶ（最大10人・モードはあとで選択）</h3>
         <div class="row">
           <button id="createRoom">グループを作る</button>
         </div>
@@ -123,10 +125,13 @@
           <input id="joinCode" maxlength="6" placeholder="招待コード" autocapitalize="characters">
           <button id="joinRoom">グループに入る</button>
         </div>
-        <h3 class="sub-h">クイックマッチ（知らない人と2人で）</h3>
+        <h3 class="sub-h" id="qmHead">クイックマッチ（知らない人と2人で）</h3>
         <div class="seg" role="radiogroup">
           <label><input type="radio" name="onlineMode" value="duel" checked> 1対1 対戦</label>
           <label><input type="radio" name="onlineMode" value="coop"> 2人 協力</label>
+        </div>
+        <div class="row" id="quickSizeRow" hidden>
+          <label class="field">人数 <input id="quickSize" type="number" min="2" value="2" inputmode="numeric"></label>
         </div>
         <div class="row">
           <button id="quickMatch">クイックマッチ</button>
@@ -199,6 +204,7 @@
       <div class="option"><div><b>描画品質</b><small>低負荷は解像度とエフェクトを抑えます</small></div>
         <select id="setQuality" aria-label="描画品質"><option value="balanced">標準</option><option value="high">高品質</option><option value="low">低負荷</option></select></div>
       <div class="option"><div><b>オートエイム</b><small>照準方向の近くにいる敵をロック</small></div><button id="setAutoAim" class="switch" role="switch" aria-checked="false" aria-label="オートエイム"><i></i></button></div>
+      <div class="option"><div><b>自動低負荷</b><small>処理落ちが続いたら自動で低負荷モードに切り替え</small></div><button id="setAutoLow" class="switch" role="switch" aria-checked="true" aria-label="自動低負荷"><i></i></button></div>
       <div class="option"><div><b>効果音</b><small>射撃・撃破・ボス戦など</small></div><button id="setSound" class="switch" role="switch" aria-checked="true" aria-label="効果音"><i></i></button></div>
       <div class="option"><div><b>オンライン</b><small id="netLabel">未接続</small></div><span id="netDot" class="net-dot offline"></span></div>
       <button id="closeSettings">保存して戻る</button>
@@ -221,6 +227,6 @@
     </div>
   </section>
 
-  <script type="module" src="js/main.js?v=4.0.0"></script>
+  <script type="module" src="js/main.js?v=5.0.0"></script>
 </body>
 </html>

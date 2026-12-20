@@ -1,8 +1,8 @@
 // ゲーム本体：シミュレーションと描画
 import { W, H, VIEW, SEASONS, RUSH_BOSSES, ENEMIES, UPGRADES, STAGES, HIDDEN_BOSS, PLAYER_COLORS,
-  WEAPONS, SHIPS, mapById, NEW_BOSSES, DAILY_GOAL } from './data.js?v=4.0.0';
-import { sfx } from './audio.js?v=4.0.0';
-import { aiControl } from './ai.js?v=4.0.0';
+  WEAPONS, SHIPS, mapById, NEW_BOSSES, DAILY_GOAL, MAXTUNE_LEVEL, INFINITY } from './data.js?v=5.0.0';
+import { sfx } from './audio.js?v=5.0.0';
+import { aiControl } from './ai.js?v=5.0.0';
 
 const rand = (a, b) => a + Math.random() * (b - a);
 const pick = arr => arr[Math.floor(Math.random() * arr.length)];
@@ -50,6 +50,14 @@ function applyLoadout(p, lo = {}) {
   if (pk.hp) { p.maxHp += 10 * pk.hp; p.hp = p.maxHp; }
   if (pk.dmg) p.st.dmg *= 1 + 0.06 * pk.dmg;
   if (pk.nova) p.st.novaCd *= 0.92 ** pk.nova; // 上限なしでも0にならないよう乗算
+  if (pk.omega) { p.maxHp += 20 * pk.omega; p.hp = p.maxHp; p.st.dmg *= 1.08 ** pk.omega; p.st.rate *= 1.05 ** pk.omega; }
+  // マキシマムチューン：全強化をレベル100で開始（1回で効果最大のものは1回）
+  if (lo.maxTune) for (const up of UPGRADES) {
+    const n = up.max ? Math.min(up.max, MAXTUNE_LEVEL) : MAXTUNE_LEVEL;
+    for (let k = 0; k < n; k++) up.apply(p);
+    p.ups[up.id] = n;
+  }
+  if (lo.maxTune) p.autoOffered = true;
   if (lo.glass) { p.maxHp = p.hp = 50; p.st.dmg *= 2; }
 }
 const randomLoadout = () => ({ ship: pick(SHIPS).id, weapon: pick(WEAPONS).id });
@@ -64,7 +72,7 @@ export class Game {
     this.paused = false;
     this.shake = 0;
     // 設定：auto-aim（向いている方向の敵をロック）、描画品質、3D表示
-    this.settings = { autoAim: false, quality: 'balanced', graphics3D: false };
+    this.settings = { autoAim: false, quality: 'balanced', graphics3D: false, autoLow: true };
     this.r3d = null;
     this.stars = Array.from({ length: 90 }, () => ({ x: Math.random() * W, y: Math.random() * H, s: Math.random() * 1.6 + 0.3 }));
     this.reset();
@@ -81,6 +89,7 @@ export class Game {
     this.netTimer = 0; this.snapTimer = 0;
     this.zaps = []; this.rushCount = 0; this.rushDelay = 0;
     this.bossKills = 0; this.firstHitWave = 0; this.xpMul = 1; this.daily = null;
+    this.outVol = []; this.outShots = []; this.perfEma = 16;
     this.map = mapById('grid');
   }
 
@@ -99,9 +108,14 @@ export class Game {
     this.daily = mode === 'daily' ? opts.daily : null;
     this.loadout = opts.loadout || null;
     const lo = { ...(opts.loadout || {}), useShipColor: !mode.startsWith('online') };
-    if (DUEL_MODES.has(mode)) lo.perks = {}; // 対戦は永続強化なしで公平に
+    // 通常版の対戦は公平に：永続強化・最強アイテム・マキシマムチューンは無効（インフィニティは制限なし）
+    if (DUEL_MODES.has(mode) && !INFINITY) {
+      lo.perks = {}; lo.maxTune = false;
+      if (SHIPS.find(x => x.id === lo.ship)?.best) lo.ship = 'vanguard';
+      if (WEAPONS.find(x => x.id === lo.weapon)?.best) lo.weapon = 'blaster';
+    }
     if (this.daily?.mod === 'glass') lo.glass = true;
-    this.xpMul = 1 + 0.1 * (lo.perks?.xp || 0);
+    this.xpMul = 1 + 0.1 * (lo.perks?.xp || 0) + 0.1 * (lo.perks?.omega || 0);
     this.stars = Array.from({ length: 500 }, () => ({ x: Math.random() * W, y: Math.random() * H, s: Math.random() * 1.6 + 0.3 }));
     this.resize();
 
@@ -389,7 +403,7 @@ export class Game {
 
     p.dashCd -= dt; p.novaCd -= dt; p.inv -= dt; p.fireCd -= dt;
     if (dash && p.dashCd <= 0 && (mx || my)) {
-      p.dashT = 0.16; p.dashCd = Math.max(0.15, p.st.dashCd); p.inv = Math.max(p.inv, 0.25); p.dashHit = new Set();
+      p.dashT = 0.16; p.dashCd = p.st.dashCd; p.inv = Math.max(p.inv, 0.25); p.dashHit = new Set();
       p.dvx = (mx || Math.cos(p.angle)) * 900; p.dvy = (my || Math.sin(p.angle)) * 900;
       if (p.ctrl === 'local') sfx('dash');
       this.burst(p.x, p.y, p.color, 10, 160);
@@ -408,9 +422,10 @@ export class Game {
       if (p.hazT > 0.3) { p.hazT = 0; this.burst(p.x, p.y, '#ff2a6d', 3, 90); }
       if (p.hp <= 0) { p.hp = 1; p.inv = 0; this.hurtPlayer(p, 5, p.x, p.y); }
     }
+    for (const h of this.map.heal) if ((p.x - h.x) ** 2 + (p.y - h.y) ** 2 < h.r * h.r) p.hp = Math.min(p.maxHp, p.hp + 12 * dt); // 聖域の回復エリア
     if (p.st.regen) p.hp = Math.min(p.maxHp, p.hp + p.st.regen * dt);
 
-    if (fire && p.fireCd <= 0) this.fire(p);
+    if (fire && p.fireCd <= 0) this.fire(p, dt);
     this.updateGadgets(p, dt);
     // AI CO-OP の味方AIは定期的にプレイヤーを回復（AI支援コアで強化）
     if (p.ctrl === 'ai' && this.mode === 'ai-coop' && this.local?.alive) {
@@ -438,18 +453,37 @@ export class Game {
     return best;
   }
 
-  fire(p) {
-    p.fireCd = 1 / p.st.rate;
-    const w = p.weapon || WEAPONS[0];
-    const want = (w.pellets || 1) + p.st.multi - 1;
-    // 弾数は上限なし。ただし1回24発を超える分は威力に換算（処理落ち防止）
-    const n = Math.min(want, 24), boost = want / n, spread = Math.min(w.spread || 0.12, 1.6 / n);
-    const shots = [];
-    for (let k = 0; k < n; k++) this.shoot(p, p.angle + (k - (n - 1) / 2) * spread + (w.pellets ? rand(-0.04, 0.04) : 0), shots, boost);
-    for (let k = 0; k < Math.min(p.st.back, 8); k++) this.shoot(p, p.angle + Math.PI + (k - (Math.min(p.st.back, 8) - 1) / 2) * 0.15, shots, p.st.back > 8 ? p.st.back / 8 : 1);
-    for (let k = 0; k < Math.min(p.st.side, 6); k++) for (const sgn of [1, -1]) this.shoot(p, p.angle + sgn * (Math.PI / 2 - k * 0.15), shots, p.st.side > 6 ? p.st.side / 6 : 1);
-    if (p.ctrl === 'local') { sfx('shoot'); this.send({ k: 'shot', id: p.id, b: shots }); }
-    else if (p.ctrl === 'ai') this.send({ k: 'shot', id: p.id, b: shots });
+  // 発射：1回ぶんの弾をまとめた「ボレー」を作る。上限なし（弾数・連射とも）
+  fire(p, dt = 1 / 60) {
+    // 連射間隔が1フレームより短いときは、その回数ぶんの威力を込める
+    const per = 1 / p.st.rate, times = Math.max(1, (dt - p.fireCd) / per);
+    p.fireCd = Math.max(p.fireCd + per * Math.ceil(times), per * 0.5);
+    const w = p.weapon || WEAPONS[0], st = p.st;
+    const n = (w.pellets || 1) + st.multi - 1;
+    const rage = st.berserk && p.hp < p.maxHp * 0.5 ? 1 + st.berserk : 1;
+    const V = [Math.round(p.x), Math.round(p.y), +p.angle.toFixed(3), n, +Math.min(w.spread || 0.12, Math.PI * 2 / n).toFixed(4), st.back, st.side,
+      +(st.dmg * rage * (times > 1 ? times : 1)).toPrecision(6), Math.round(Math.min(st.bspeed, 1e9)), +(4 * st.bsize).toPrecision(5), st.pierce, w.kind || 0,
+      Math.max(w.aoe || 0, st.aoe), Math.round((w.life || 1.4) * 100), (st.bounce || st.homing || st.split || st.burn || st.frost) ? { bo: st.bounce, ho: st.homing, sp: st.split, bu: st.burn, fr: st.frost } : 0, w.pellets ? 1 : 0];
+    this.spawnVolley(V, p, true);
+    if (p.ctrl === 'local') sfx('shoot');
+    if (p.ctrl === 'local') this.outVol.push(V);
+  }
+
+  // ボレーから弾を生成（ローカルでもリモートでも同じ形になる）
+  spawnVolley(V, p, own) {
+    const [x, y, a, n, spread, back, side, dmg, sp, r, pierce, kind, aoe, life, fx, jit] = V;
+    const st = p.st;
+    const mk = ang => {
+      const crit = own && Math.random() < st.crit;
+      this.bullets.push({ x: x + Math.cos(ang) * 20, y: y + Math.sin(ang) * 20, vx: Math.cos(ang) * sp, vy: Math.sin(ang) * sp, r,
+        dmg: dmg * (crit ? st.critMul : 1), crit, pierce, owner: p.id, color: p.color, life: life / 100, hitIds: [], kind, aoe, fx: fx || null, bounce: fx?.bo || 0,
+        visual: this.isGuest });
+    };
+    for (let k = 0; k < n; k++) mk(a + (k - (n - 1) / 2) * spread + (jit && own ? rand(-0.04, 0.04) : 0));
+    const bs = Math.min(0.15, Math.PI / Math.max(1, back));
+    for (let k = 0; k < back; k++) mk(a + Math.PI + (k - (back - 1) / 2) * bs);
+    const ss = Math.min(0.15, (Math.PI / 2) / Math.max(1, side));
+    for (let k = 0; k < side; k++) { mk(a + Math.PI / 2 - k * ss); mk(a - Math.PI / 2 + k * ss); }
   }
 
   // 1発ぶんの弾を作る（強化効果をすべて載せる）
@@ -463,7 +497,6 @@ export class Game {
       kind: w.kind || 0, aoe: Math.max(w.aoe || 0, st.aoe), fx: (st.bounce || st.homing || st.split || st.burn || st.frost) ? { bo: st.bounce, ho: st.homing, sp: st.split, bu: st.burn, fr: st.frost } : null };
     if (b.fx) b.bounce = st.bounce;
     if (this.isGuest) b.visual = true;
-    if (this.bullets.length >= 1500) this.bullets.shift(); // 弾が多すぎるときは古い弾から消す
     this.bullets.push(b);
     shots.push([Math.round(b.x), Math.round(b.y), Math.round(b.vx), Math.round(b.vy), +b.dmg.toFixed(1), b.pierce, +b.r.toFixed(1), b.kind, b.aoe, Math.round(b.life * 100), b.fx || 0]);
     return b;
@@ -475,20 +508,20 @@ export class Game {
     if (st.drone) {
       p.droneCd -= dt;
       if (p.droneCd <= 0) {
-        p.droneCd = Math.max(0.12, 0.7 / st.drone);
+        // 間隔がフレームより短いときは、その回数ぶんの威力を1発に込める（上限なし）
+        const iv = 0.7 / st.drone, n = Math.floor(-p.droneCd / iv) + 1;
+        p.droneCd += n * iv;
         const t = this.threatTarget(p);
         if (t) {
           const k = (this.time * 2) % (Math.PI * 2), from = { x: p.x + Math.cos(k) * 34, y: p.y + Math.sin(k) * 34 };
-          const shots = [];
-          this.shoot(p, Math.atan2(t.y - from.y, t.x - from.x), shots, 1, from);
-          this.send({ k: 'shot', id: p.id, b: shots });
+          this.shoot(p, Math.atan2(t.y - from.y, t.x - from.x), this.outShots, n, from);
         }
       }
     }
     if (!this.hasEnemies) return;
     if (st.orbit) {
       p.orbA += dt * 3;
-      const n = Math.min(st.orbit, 12), boost = st.orbit / n;
+      const n = st.orbit, boost = 1;
       for (let k = 0; k < n; k++) {
         const a = p.orbA + k / n * Math.PI * 2, ox = p.x + Math.cos(a) * 70, oy = p.y + Math.sin(a) * 70;
         for (const e of this.enemies) {
@@ -507,7 +540,7 @@ export class Game {
     }
     if (st.barrier) {
       p.barrierCd -= dt;
-      if (p.barrierCd <= 0) { p.barrierCd = Math.max(3, 24 / (1 + 0.5 * (st.barrier - 1))); if (p.shield < st.barrier) p.shield++; }
+      if (p.barrierCd <= 0) { p.barrierCd = 24 / (1 + 0.5 * (st.barrier - 1)); if (p.shield < st.barrier) p.shield++; }
     }
     if (st.dashDmg && p.dashT > 0) {
       for (const e of [...this.enemies]) if (!p.dashHit.has(e.id) && Math.hypot(e.x - p.x, e.y - p.y) < e.r + p.r + 20) { p.dashHit.add(e.id); this.hitEnemy(e, st.dashDmg, p.id); }
@@ -515,7 +548,7 @@ export class Game {
   }
 
   nova(p) {
-    p.novaCd = Math.max(0.5, p.st.novaCd);
+    p.novaCd = p.st.novaCd;
     if (p.st.novaHeal) p.hp = Math.min(p.maxHp, p.hp + p.st.novaHeal);
     this.rings.push({ x: p.x, y: p.y, r: 10, max: 260, color: p.color, life: 0.45 });
     sfx('nova');
@@ -561,7 +594,7 @@ export class Game {
         if (Math.random() < dt * 6) this.parts.push({ x: e.x + rand(-e.r, e.r), y: e.y + rand(-e.r, e.r), vx: 0, vy: -40, life: 0.4, max: 0.4, size: 3, color: '#ff9f1c' });
         if (e.hp <= 0) { this.killEnemy(e, e.burnOwner); continue; }
       }
-      const slowMul = e.slowT > 0 ? (e.slowT -= dt, 1 - e.slow) : 1;
+      const slowMul = (e.slowT > 0 ? (e.slowT -= dt, Math.max(0, 1 - e.slow)) : 1) * this.map.enemySlow; // 減速しきると停止
       let tgt = null, best = Infinity;
       for (const p of alive) { const v = d2(e, p); if (v < best) { best = v; tgt = p; } }
       if (!tgt) { tgt = { x: W / 2, y: H / 2 }; best = d2(e, tgt); }
@@ -687,14 +720,42 @@ export class Game {
 
   updateBullets(dt) {
     const duel = DUEL_MODES.has(this.mode);
-    const spawned = [];
+    // 敵を格子に分けて当たり判定を高速化（弾が数万発でも全組み合わせを調べない）
+    const CELL = 128, grid = new Map();
+    let maxR = 0;
+    for (const e of this.enemies) {
+      maxR = Math.max(maxR, e.r);
+      const key = Math.floor(e.x / CELL) * 4096 + Math.floor(e.y / CELL);
+      let arr = grid.get(key); if (!arr) grid.set(key, arr = []); arr.push(e);
+    }
+    const near = (x0, y0, x1, y1, pad) => {
+      // 線分（前の位置→今の位置）を囲む範囲の格子にいる敵
+      const cx0 = Math.floor((Math.min(x0, x1) - pad) / CELL), cx1 = Math.floor((Math.max(x0, x1) + pad) / CELL);
+      const cy0 = Math.floor((Math.min(y0, y1) - pad) / CELL), cy1 = Math.floor((Math.max(y0, y1) + pad) / CELL);
+      if ((cx1 - cx0 + 1) * (cy1 - cy0 + 1) > grid.size) return this.enemies;
+      const out = [];
+      for (let cx = cx0; cx <= cx1; cx++) for (let cy = cy0; cy <= cy1; cy++) { const arr = grid.get(cx * 4096 + cy); if (arr) out.push(...arr); }
+      return out;
+    };
+    // 線分と円の当たり（超高速弾のすり抜け防止）
+    const segHit = (x0, y0, x1, y1, cx, cy, rr) => {
+      const dx = x1 - x0, dy = y1 - y0, l2 = dx * dx + dy * dy;
+      const t = l2 ? clamp(((cx - x0) * dx + (cy - y0) * dy) / l2, 0, 1) : 0;
+      const px = x0 + dx * t - cx, py = y0 + dy * t - cy;
+      return px * px + py * py < rr * rr;
+    };
     for (const b of this.bullets) {
       const turn = b.kind === 1 ? 5 : (b.fx?.ho || 0);
       if (turn) {
-        // ミサイル／ホーミング：最も近い標的へ旋回
-        const foes = duel ? this.players.filter(p => p.id !== b.owner && p.alive) : this.enemies;
-        let t = null, bd = 520 * 520;
-        for (const f of foes) { const v = d2(b, f); if (v < bd) { bd = v; t = f; } }
+        // ミサイル／ホーミング：近い標的へ旋回（標的探しは0.15秒ごと）
+        b.seek = (b.seek || 0) - dt;
+        if (b.seek <= 0 || (b.tgt && (b.tgt.hp <= 0 || b.tgt.alive === false))) {
+          b.seek = 0.15; b.tgt = null;
+          const foes = duel ? this.players.filter(p => p.id !== b.owner && p.alive) : near(b.x, b.y, b.x, b.y, 520);
+          let bd = 520 * 520;
+          for (const f of foes) { const v = d2(b, f); if (v < bd) { bd = v; b.tgt = f; } }
+        }
+        const t = b.tgt;
         if (t) {
           const sp = Math.hypot(b.vx, b.vy), cur = Math.atan2(b.vy, b.vx), want = Math.atan2(t.y - b.y, t.x - b.x);
           let da = want - cur; da = Math.atan2(Math.sin(da), Math.cos(da));
@@ -702,55 +763,44 @@ export class Game {
           b.vx = Math.cos(na) * sp; b.vy = Math.sin(na) * sp;
         }
       }
+      const ox = b.x, oy = b.y;
       b.x += b.vx * dt; b.y += b.vy * dt; b.life -= dt;
       if (b.bounce > 0 && (b.x < 0 || b.x > W || b.y < 0 || b.y > H)) {
         // 跳弾：画面端で反射
         if (b.x < 0 || b.x > W) b.vx = -b.vx; else b.vy = -b.vy;
         b.x = clamp(b.x, 0, W); b.y = clamp(b.y, 0, H); b.bounce--; b.life += 0.4;
       }
-      if (b.x < -20 || b.x > W + 20 || b.y < -20 || b.y > H + 20) b.life = 0;
       if (b.bounce > 0 && b.kind !== 3 && this.blocked(b.x, b.y)) {
         if (!this.blocked(b.x - b.vx * dt, b.y)) b.vx = -b.vx; else b.vy = -b.vy;
         b.x += b.vx * dt * 2; b.y += b.vy * dt * 2; b.bounce--; b.life += 0.4;
       }
-      if (b.kind !== 3 && this.blocked(b.x, b.y)) { b.life = 0; this.burst(b.x, b.y, b.color, 3, 80); if (b.aoe && !b.visual) this.explode(b); }
-      if (b.life <= 0) continue;
+      const ex = clamp(b.x, -20, W + 20), ey = clamp(b.y, -20, H + 20); // 判定は場内の範囲まで
       if (duel) {
         for (const p of this.players) {
           if (p.id === b.owner || !p.alive || p.ctrl === 'remote') continue;
-          if (d2(b, p) < (b.r + p.r) ** 2) {
-            b.life = 0;
-            this.hurtPlayer(p, b.dmg * 0.7, b.x, b.y);
-          }
+          if (segHit(ox, oy, ex, ey, p.x, p.y, b.r + p.r)) { b.life = 0; this.hurtPlayer(p, b.dmg * 0.7, b.x, b.y); }
         }
-        continue;
-      }
-      for (const e of this.enemies) {
-        if (b.hitIds.includes(e.id)) continue;
-        if (d2(b, e) < (b.r + e.r) ** 2) {
+      } else if (b.life > 0) {
+        for (const e of near(ox, oy, ex, ey, b.r + maxR)) {
+          if (e.hp <= 0 || b.hitIds.includes(e.id)) continue;
+          if (!segHit(ox, oy, ex, ey, e.x, e.y, b.r + e.r)) continue;
           b.hitIds.push(e.id);
-          if (b.visual) { this.burst(b.x, b.y, b.color, 3, 80); e.flash = 0.08; }
+          if (b.visual) { this.burst(e.x, e.y, b.color, 3, 80); e.flash = 0.08; }
           else {
             this.damageEnemy(e, b.dmg, b.owner, b.crit);
-            if (b.aoe) this.explode(b, e);
+            if (b.aoe) this.explode({ ...b, x: e.x, y: e.y }, e);
             const fx = b.fx;
             if (fx?.bu) { e.burn = Math.max(e.burn || 0, fx.bu); e.burnT = 3; e.burnOwner = b.owner; }
-            if (fx?.fr) { e.slow = Math.min(0.7, fx.fr); e.slowT = 2; }
-            if (fx?.sp && !b.child) {
-              const m = Math.min(8, fx.sp * 2), boost = fx.sp * 2 / m;
-              for (let k = 0; k < m; k++) {
-                const a = Math.atan2(b.vy, b.vx) + (k - (m - 1) / 2) * 0.5, sp = Math.hypot(b.vx, b.vy) * 0.8;
-                spawned.push({ x: b.x, y: b.y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, r: b.r * 0.7, dmg: b.dmg * 0.4 * boost, crit: false, pierce: 0,
-                  owner: b.owner, color: b.color, life: 0.5, hitIds: [e.id], kind: 0, aoe: 0, fx: null, child: true });
-              }
-            }
+            if (fx?.fr) { e.slow = fx.fr; e.slowT = 2; }
+            if (fx?.sp) this.shrapnel(e, b, fx.sp * 2);
           }
           if (b.pierce-- <= 0) { b.life = 0; break; }
         }
       }
+      if (b.x < -20 || b.x > W + 20 || b.y < -20 || b.y > H + 20) b.life = 0;
+      if (b.life > 0 && b.kind !== 3 && this.blocked(b.x, b.y)) { b.life = 0; this.burst(b.x, b.y, b.color, 3, 80); if (b.aoe && !b.visual) this.explode(b); }
     }
-    this.bullets = this.bullets.filter(b => b.life > 0).concat(spawned);
-    if (this.bullets.length > 1500) this.bullets.splice(0, this.bullets.length - 1500);
+    this.bullets = this.bullets.filter(b => b.life > 0);
     this.enemies = this.enemies.filter(e => e.hp > 0);
 
     for (const b of this.ebullets) {
@@ -777,6 +827,13 @@ export class Game {
     (this.pendingHits ||= []).push([e.id, +dmg.toFixed(1)]);
   }
 
+  // 分裂弾：命中した敵の近くにいる m 体へ破片が飛ぶ（m は上限なし。破片は即着弾として計算）
+  shrapnel(src, b, m) {
+    const list = this.enemies.filter(o => o !== src && o.hp > 0 && d2(o, src) < 240 * 240).sort((x, y) => d2(x, src) - d2(y, src));
+    const hits = list.slice(0, m), extra = m > list.length && list.length ? m / list.length : 1;
+    for (const o of hits) { this.zaps.push({ x1: src.x, y1: src.y, x2: o.x, y2: o.y, life: 0.12 }); this.damageEnemy(o, b.dmg * 0.4 * extra, b.owner, false, true); }
+  }
+
   // ミサイルの爆風
   explode(b, hit = null) {
     this.rings.push({ x: b.x, y: b.y, r: 10, max: b.aoe, color: b.color, life: 0.3 });
@@ -788,7 +845,7 @@ export class Game {
     e.hp -= dmg; e.flash = 0.08;
     const src = this.players.find(p => p.id === owner);
     if (src?.st.leech && src.alive && src.ctrl !== 'remote') src.hp = Math.min(src.maxHp, src.hp + dmg * src.st.leech);
-    if (src?.st.execute && !e.boss && e.hp > 0 && e.hp < e.maxHp * Math.min(0.5, src.st.execute)) { e.hp = 0; this.texts.push({ x: e.x, y: e.y - e.r, text: 'EXECUTE', life: 0.6, color: '#ff4d6d' }); }
+    if (src?.st.execute && !e.boss && e.hp > 0 && e.hp < e.maxHp * src.st.execute) { e.hp = 0; this.texts.push({ x: e.x, y: e.y - e.r, text: 'EXECUTE', life: 0.6, color: '#ff4d6d' }); }
     if (crit || e.boss) this.texts.push({ x: e.x + rand(-10, 10), y: e.y - e.r, text: Math.round(dmg) + (crit ? '!' : ''), life: 0.6, color: crit ? '#ffe66d' : '#fff' });
     sfx('hit');
     if (e.hp <= 0) this.killEnemy(e, owner);
@@ -839,7 +896,7 @@ export class Game {
       if (p.ctrl === 'local') this.banner('SHIELD!');
       return;
     }
-    if (p.st.dodge && Math.random() < Math.min(0.75, p.st.dodge)) {
+    if (p.st.dodge && Math.random() < p.st.dodge) {
       p.inv = 0.25; this.texts.push({ x: p.x, y: p.y - 24, text: 'MISS', life: 0.5, color: '#65f4ff' });
       return;
     }
@@ -847,7 +904,7 @@ export class Game {
     if (p.st.thorns && this.hasEnemies) {
       for (const e of [...this.enemies]) if (Math.hypot(e.x - p.x, e.y - p.y) < 160 + e.r) this.hitEnemy(e, p.st.thorns, p.id);
     }
-    p.hp -= dmg; p.inv = Math.min(3, 0.6 * (1 + p.st.phase));
+    p.hp -= dmg; p.inv = 0.6 * (1 + p.st.phase);
     this.burst(p.x, p.y, '#ff4d6d', 8, 160);
     if (p.ctrl === 'local') { sfx('hurt'); this.shake = Math.max(this.shake, 7); this.hooks.onHurt?.(); }
     if (p.ctrl === 'local' && !this.firstHitWave) this.firstHitWave = this.wave || 1;
@@ -1042,13 +1099,21 @@ export class Game {
   send(msg) { if (this.net && this.mode?.startsWith('online')) this.net.game(msg); }
 
   updateNet(dt) {
-    if (!this.net) return;
+    if (!this.net) { this.outVol.length = 0; this.outShots.length = 0; return; }
     this.netTimer -= dt;
     const me = this.local;
     if (this.netTimer <= 0 && me) {
       this.netTimer = 1 / 20;
       this.send({ k: 'p', id: me.id, x: Math.round(me.x), y: Math.round(me.y), a: +me.angle.toFixed(2), hp: Math.round(me.hp), m: me.maxHp, al: me.alive ? 1 : 0, lv: me.level, sh: me.shape });
     }
+    if (me && (this.outVol.length || this.outShots.length) && this.flushT <= 0) {
+      // 弾は 20Hz でまとめて送る（Lv100 の大量発射でも通信が詰まらない）
+      if (this.outVol.length) this.send({ k: 'vs', id: me.id, v: this.outVol });
+      if (this.outShots.length) this.send({ k: 'shot', id: me.id, b: this.outShots });
+      this.outVol = []; this.outShots = [];
+      this.flushT = 1 / 20;
+    }
+    this.flushT = (this.flushT || 0) - dt;
     if (this.pendingHits?.length) { this.send({ k: 'hit', id: me?.id, h: this.pendingHits.slice(0, 60) }); this.pendingHits = []; }
     if (this.mode === 'online-coop' && this.isHost) {
       this.snapTimer -= dt;
@@ -1072,6 +1137,8 @@ export class Game {
       for (const s of msg.b) this.bullets.push({ x: s[0], y: s[1], vx: s[2], vy: s[3], dmg: s[4], pierce: s[5], r: s[6], owner: p.id, color: p.color,
         kind: s[7] || 0, aoe: s[8] || 0, life: s[9] ? s[9] / 100 : 1.4, hitIds: [], fx: s[10] || null, bounce: s[10]?.bo || 0,
         visual: this.isGuest });
+    } else if (msg.k === 'vs' && p && p.ctrl === 'remote' && Array.isArray(msg.v)) {
+      for (const V of msg.v) if (Array.isArray(V) && V.length >= 15) this.spawnVolley(V, p, false);
     } else if (msg.k === 'hit' && this.isHost && this.mode === 'online-coop' && Array.isArray(msg.h)) {
       for (const [id, dmg] of msg.h) { const e = this.enemies.find(x => x.id === id); if (e && dmg > 0 && dmg < 1e5) this.damageEnemy(e, dmg, msg.id, false, true); }
     } else if (msg.k === 'nova' && p && p.ctrl === 'remote') {
@@ -1240,7 +1307,17 @@ export class Game {
     const c = this.ctx, cv = this.canvas;
     if (!this.scale) this.resize();
     const now = performance.now();
-    this.updateCamera(Math.min(0.05, (now - (this.lastRender || now)) / 1000));
+    const ft = now - (this.lastRender || now);
+    // 処理落ちが2秒続いたら自動で低負荷モードへ（設定でOFF可）
+    if (this.running && !this.paused && ft > 0 && ft < 500) {
+      this.perfEma = this.perfEma * 0.95 + ft * 0.05;
+      this.slowT = this.perfEma > 34 ? (this.slowT || 0) + ft / 1000 : 0;
+      if (this.slowT > 2 && this.settings.autoLow !== false && this.settings.quality !== 'low') {
+        this.settings.quality = 'low'; this.slowT = 0; this.resize();
+        this.banner('処理が重いため低負荷モードにしました'); this.hooks.onAutoLow?.();
+      }
+    }
+    this.updateCamera(Math.min(0.05, ft / 1000));
     this.lastRender = now;
     c.setTransform(1, 0, 0, 1, 0, 0);
     if (this.r3d && this.settings.graphics3D) {
@@ -1271,6 +1348,10 @@ export class Game {
       c.fillStyle = `rgba(255,42,109,${0.12 + Math.sin(this.time * 3) * 0.05})`; c.strokeStyle = 'rgba(255,42,109,.6)'; c.lineWidth = 2;
       c.setLineDash([10, 10]); c.beginPath(); c.arc(h.x, h.y, h.r, 0, Math.PI * 2); c.fill(); c.stroke(); c.setLineDash([]);
     }
+    for (const h of this.map.heal) {
+      c.fillStyle = `rgba(124,255,178,${0.12 + Math.sin(this.time * 2) * 0.04})`; c.strokeStyle = 'rgba(124,255,178,.6)'; c.lineWidth = 2;
+      c.beginPath(); c.arc(h.x, h.y, h.r, 0, Math.PI * 2); c.fill(); c.stroke();
+    }
     for (const o of this.map.obstacles) {
       c.fillStyle = '#121838'; c.fillRect(o.x, o.y, o.w, o.h);
       c.strokeStyle = 'rgba(160,196,255,.75)'; c.lineWidth = 2; c.strokeRect(o.x + 1, o.y + 1, o.w - 2, o.h - 2);
@@ -1298,15 +1379,26 @@ export class Game {
     for (const p of this.players) this.drawPlayer(c, p);
 
     c.globalCompositeOperation = 'lighter';
-    for (const b of this.bullets) {
-      if (b.kind === 1) {
-        const a = Math.atan2(b.vy, b.vx); c.fillStyle = b.color;
-        c.save(); c.translate(b.x, b.y); c.rotate(a); c.beginPath(); c.moveTo(10, 0); c.lineTo(-7, -5); c.lineTo(-7, 5); c.fill(); c.restore();
+    // 弾は色ごとにまとめて1回で描く（数万発でも軽く）。表示の太さだけは画面が埋まらない程度に抑える
+    const many = this.bullets.length > 800, byColor = new Map();
+    for (const b of this.bullets) { let a = byColor.get(b.color); if (!a) byColor.set(b.color, a = []); a.push(b); }
+    c.lineCap = 'round';
+    for (const [color, list] of byColor) {
+      c.strokeStyle = color; c.fillStyle = color;
+      if (many) {
+        for (const b of list) { const s = Math.min(b.r * 1.6, 24); c.fillRect(b.x - s / 2, b.y - s / 2, s, s); }
         continue;
       }
-      const tail = b.kind === 2 ? 0.035 : b.kind === 3 ? 0.04 : 0.02;
-      c.strokeStyle = b.color; c.lineWidth = b.r * (b.kind === 3 ? 2.2 : 1.6); c.lineCap = 'round';
-      c.beginPath(); c.moveTo(b.x, b.y); c.lineTo(b.x - b.vx * tail, b.y - b.vy * tail); c.stroke();
+      for (const b of list) {
+        if (b.kind === 1) {
+          const a = Math.atan2(b.vy, b.vx);
+          c.save(); c.translate(b.x, b.y); c.rotate(a); c.beginPath(); c.moveTo(10, 0); c.lineTo(-7, -5); c.lineTo(-7, 5); c.fill(); c.restore();
+          continue;
+        }
+        const sp = Math.hypot(b.vx, b.vy) || 1, len = Math.min(sp * (b.kind === 2 ? 0.035 : b.kind === 3 ? 0.04 : 0.02), 160);
+        c.lineWidth = Math.min(b.r * (b.kind === 3 ? 2.2 : 1.6), 40);
+        c.beginPath(); c.moveTo(b.x, b.y); c.lineTo(b.x - b.vx / sp * len, b.y - b.vy / sp * len); c.stroke();
+      }
     }
     for (const b of this.ebullets) {
       c.fillStyle = b.mine ? (Math.floor(this.time * 6) % 2 ? '#ff6b35' : '#ffd23f') : '#ff2a6d'; c.beginPath(); c.arc(b.x, b.y, b.r + 3, 0, Math.PI * 2); c.fill();
@@ -1386,7 +1478,7 @@ export class Game {
     c.restore();
     if (p.lock && p.ctrl === 'local') { c.strokeStyle = 'rgba(255,230,109,.8)'; c.lineWidth = 2; c.beginPath(); c.arc(p.lock.x, p.lock.y, p.lock.r + 10, 0, Math.PI * 2); c.stroke(); }
     if (p.st.orbit) {
-      const n = Math.min(p.st.orbit, 12);
+      const n = p.st.orbit;
       c.fillStyle = p.color;
       for (let k = 0; k < n; k++) { const a = p.orbA + k / n * Math.PI * 2; c.beginPath(); c.arc(p.x + Math.cos(a) * 70, p.y + Math.sin(a) * 70, 7, 0, Math.PI * 2); c.fill(); }
     }

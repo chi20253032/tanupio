@@ -338,7 +338,7 @@ const snap = page => page.evaluate(() => window.__NEON_TEST__.snapshot());
     await page.locator('#hangarList .shop-item').first().locator('button').click();
     let prof = await page.evaluate(() => window.__NEON_TEST__.profile());
     assert.equal(prof.coins, 5000 - 450 - 550 - 500 - 100);
-    assert.deepEqual(prof.sel, { ship: 'titan', weapon: 'missile', map: 'rift' });
+    assert.deepEqual(prof.sel, { ship: 'titan', weapon: 'missile', map: 'rift', maxTune: false });
     assert.equal(prof.perks.hp, 1);
     await page.locator('#hangar .tab[data-tab="ach"]').click();
     assert.equal(await page.locator('#hangarList .shop-item').count(), 16);
@@ -422,7 +422,6 @@ const snap = page => page.evaluate(() => window.__NEON_TEST__.snapshot());
     assert.ok(up.count >= 50, '強化が50種以上ない');
     assert.equal(up.multi, 32, 'マルチショットに上限が残っている');
     assert.ok(up.pierce >= 12 && up.orbit === 12 && up.drone === 12);
-    assert.ok(up.bullets <= 1500, '弾数の安全上限');
     assert.ok(up.kills >= 12, '強化後に敵を倒せない');
     await page.evaluate(() => { const t = window.__NEON_TEST__; t.manual(false); t.game.paused = false; document.getElementById('levelUp').hidden = true; t.setProfile({ coins: 100000 }); });
     await page.locator('#btnPause').click();
@@ -433,6 +432,68 @@ const snap = page => page.evaluate(() => window.__NEON_TEST__.snapshot());
     assert.equal((await page.evaluate(() => window.__NEON_TEST__.profile())).perks.hp, 8, '永続強化に上限が残っている');
     assert.match(await page.locator('#hangarList .shop-item').first().textContent(), /上限なし/);
     assert.deepEqual(page.errors, [], '4.0強化でエラー');
+
+    // --- 5.0: 最強アイテム・スペシャル（通常版） ---
+    await page.locator('#hangar .tab[data-tab="special"]').click();
+    await page.locator('#hangarList .shop-item', { hasText: 'オメガパック' }).locator('button').click();
+    prof = await page.evaluate(() => window.__NEON_TEST__.profile());
+    assert.ok(['omega', 'omegacannon', 'sanctum', 'maxtune'].every(id => prof.owned.includes(id)));
+    assert.equal(prof.perks.omega, 10);
+    assert.deepEqual(prof.sel, { ship: 'omega', weapon: 'omegacannon', map: 'sanctum', maxTune: true });
+    await page.locator('.back:visible').click();
+    await page.locator('#survival').click();
+    await page.locator('#hud').waitFor({ state: 'visible' });
+    const mt = await page.evaluate(() => {
+      const t = window.__NEON_TEST__, g = t.game, p = g.local;
+      t.manual(true); t.clearEnemies(); p.x = 1400; p.y = 900;
+      for (let i = 0; i < 30; i++) t.addEnemy('tank', 1400 + Math.cos(i) * 300, 900 + Math.sin(i) * 300);
+      const t0 = performance.now();
+      for (let i = 0; i < 120; i++) { g.paused = false; p.fireCd = 0; g.fire(p); g.update(1 / 60); g.render(); }
+      return { lv: p.ups.dmg, auto: p.ups.auto, multi: p.st.multi, ship: p.ship, weapon: p.weapon.id, map: g.map.id, kills: g.kills, ms: (performance.now() - t0) / 120, heal: g.map.heal.length };
+    });
+    assert.equal(mt.lv, 100); assert.equal(mt.auto, 1); assert.equal(mt.multi, 101, '弾数に上限が残っている');
+    assert.deepEqual([mt.ship, mt.weapon, mt.map, mt.heal], ['omega', 'omegacannon', 'sanctum', 1]);
+    assert.ok(mt.kills >= 30, 'Lv100で敵を倒せない');
+    console.log(`  maxtune frame ≈ ${mt.ms.toFixed(1)}ms`);
+    // 通常版の対戦ではマキシマムチューンと最強アイテムは無効
+    await page.evaluate(() => { const t = window.__NEON_TEST__; t.manual(false); t.game.paused = false; document.getElementById('levelUp').hidden = true; });
+    await page.locator('#btnPause').click(); await page.locator('#quit').click();
+    await page.locator('#aiVersus').click();
+    await page.waitForTimeout(300);
+    const dv = await page.evaluate(() => { const p = window.__NEON_TEST__.game.local; return { dmg: p.ups.dmg || 0, ship: p.ship, weapon: p.weapon.id }; });
+    assert.deepEqual(dv, { dmg: 0, ship: 'vanguard', weapon: 'blaster' });
+    assert.deepEqual(page.errors, [], '5.0でエラー');
+
+    // --- 5.0: インフィニティ版（全部無料・データ別） ---
+    const inf = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+    pages.push(inf); inf.errors = [];
+    inf.on('pageerror', e => inf.errors.push(e.message));
+    inf.on('console', m => { if (m.type() === 'error' && !/net::ERR_|Failed to load resource: net/.test(m.text())) inf.errors.push(m.text()); });
+    await inf.goto(URL.replace('/?', '/infinity/?')); await inf.locator('#menu').waitFor({ state: 'visible' });
+    assert.match(await inf.title(), /∞/);
+    let ip = await inf.evaluate(() => window.__NEON_TEST__.profile());
+    assert.equal(ip.coins, 0, 'インフィニティのデータが通常版と混ざっている');
+    assert.deepEqual(ip.owned.sort(), ['blaster', 'grid', 'vanguard']);
+    await inf.locator('#hangarBtn').click();
+    await inf.locator('#hangar .tab[data-tab="special"]').click();
+    assert.match(await inf.locator('#hangarList .shop-item', { hasText: 'オメガパック' }).textContent(), /◎0/);
+    await inf.locator('#hangarList .shop-item', { hasText: 'オメガパック' }).locator('button').click();
+    await inf.locator('#hangar .tab[data-tab="perks"]').click();
+    for (let k = 0; k < 5; k++) await inf.locator('#hangarList .shop-item').first().locator('button').click();
+    ip = await inf.evaluate(() => window.__NEON_TEST__.profile());
+    assert.ok(ip.owned.includes('omega') && ip.perks.hp === 5 && ip.coins === 0, '無料で買えない');
+    const keys = await inf.evaluate(() => Object.keys(localStorage));
+    assert.ok(keys.some(k => k.startsWith('neonx.')), 'インフィニティの保存先');
+    // 通常版のデータは変わっていない
+    assert.equal((await page.evaluate(() => window.__NEON_TEST__.profile())).owned.includes('maxtune'), true);
+    assert.equal(await page.evaluate(() => Object.keys(localStorage).filter(k => k.startsWith('neon.')).length > 0), true);
+    // インフィニティの対戦はマキシマムチューン有効
+    await inf.locator('.back:visible').click();
+    await inf.locator('#aiVersus').click();
+    await inf.waitForTimeout(300);
+    assert.equal(await inf.evaluate(() => window.__NEON_TEST__.game.local.ups.dmg), 100);
+    assert.equal(await inf.locator('#editionLink').getAttribute('href'), '../');
+    assert.deepEqual(inf.errors, [], 'インフィニティでエラー');
     console.log('browser smoke: OK');
   } finally {
     await browser.close();

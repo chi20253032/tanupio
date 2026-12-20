@@ -1,7 +1,8 @@
+import { STORE_PREFIX } from './data.js?v=5.0.0';
 // Web Audio で合成する効果音（外部ファイル不要）
 let ctx = null;
 let enabled = true;
-try { enabled = localStorage.getItem('neon.sound') !== 'off'; } catch {}
+try { enabled = localStorage.getItem(STORE_PREFIX + 'sound') !== 'off'; } catch {}
 
 const SOUNDS = {
   shoot:   { type: 'square',   f: [880, 440],  d: 0.06, v: 0.04 },
@@ -48,5 +49,5 @@ export function sfx(name) {
 export const isSoundOn = () => enabled;
 export function setSound(on) {
   enabled = on;
-  try { localStorage.setItem('neon.sound', on ? 'on' : 'off'); } catch {}
+  try { localStorage.setItem(STORE_PREFIX + 'sound', on ? 'on' : 'off'); } catch {}
 }

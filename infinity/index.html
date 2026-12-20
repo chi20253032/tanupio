@@ -1,0 +1,233 @@
+<!doctype html>
+<!-- 自動生成: node scripts/build-infinity.cjs（直接編集しない） -->
+<html lang="ja" data-edition="infinity">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+  <meta name="theme-color" content="#05060f">
+  <meta name="description" content="PC・タブレット・スマートフォン対応のネオンアクションシューター">
+  <title>TANUPIO: NEON ARENA ∞ INFINITY</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 16 16%22%3E%3Cpath d=%22M14 8 3 2l2 6-2 6z%22 fill=%22%234cc9f0%22/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="../style.css?v=5.0.0">
+</head>
+<body>
+  <canvas id="game3d" aria-hidden="true" hidden></canvas>
+  <canvas id="game" aria-label="ゲーム画面"></canvas>
+
+  <!-- HUD -->
+  <div id="hud" hidden>
+    <div class="hud-top">
+      <div class="hud-left">
+        <div id="modeName" class="mode-name"></div>
+        <div id="hudLabel" class="hud-label"></div>
+        <div id="hudLore" class="hud-lore" hidden></div>
+      </div>
+      <div class="hud-center">
+        <div id="bossBar" class="boss" hidden><span id="bossName"></span><div class="bar"><i id="bossFill"></i></div></div>
+      </div>
+      <div class="hud-right">
+        <div>SCORE <b id="score">0</b></div>
+        <button id="btnSettings" class="icon-btn" aria-label="設定">⚙</button>
+        <button id="btnPause" class="icon-btn" aria-label="一時停止">II</button>
+      </div>
+    </div>
+    <div id="allies" class="allies"></div>
+    <div class="hud-bottom">
+      <div class="stat">
+        <span>HP <b id="hpText"></b></span>
+        <div class="bar hp"><i id="hpFill"></i></div>
+      </div>
+      <div class="stat">
+        <span>LV <b id="level">1</b></span>
+        <div class="bar xp"><i id="xpFill"></i></div>
+      </div>
+      <div class="skills">
+        <button id="btnDash" class="skill" aria-label="ダッシュ"><i id="dashFill"></i><span>DASH</span></button>
+        <button id="btnNova" class="skill" aria-label="ノヴァ"><i id="novaFill"></i><span>NOVA</span></button>
+      </div>
+    </div>
+  </div>
+  <div id="stickL" class="stick" hidden><i></i></div>
+  <div id="stickR" class="stick" hidden><i></i></div>
+  <div id="banner" class="banner"></div>
+  <div id="hurtFlash"></div>
+
+  <!-- タイトル -->
+  <section id="menu" class="screen">
+    <div class="panel title-panel">
+      <h1><span>TANUPIO</span>NEON ARENA</h1>
+      <p class="tag">ネオンの戦場で生き残れ</p>
+      <div id="seasonBanner" class="season-banner" aria-live="polite"></div>
+      <div id="eventCountdown" class="event-countdown" hidden></div>
+      <button id="resumeRun" class="resume" hidden></button>
+      <div class="profile-bar"><span id="coins" class="coins">◎ 0</span><span id="loadoutInfo" class="loadout-info"></span><button id="hangarBtn" class="toggle">🚀 格納庫・ショップ</button></div>
+      <div class="menu-grid">
+        <button id="survival" class="big">SURVIVAL<small>無限ウェーブ・5波ごとにボス</small></button>
+        <button id="story" class="big">STORY<small>全8ステージ・専用ボス</small></button>
+        <button id="aiCoop">AI CO-OP<small>AIと協力</small></button>
+        <button id="aiVersus">AI VERSUS<small>AIと3本先取</small></button>
+        <button id="aiDemo">AI DEMO<small>AIの戦いを観戦</small></button>
+        <button id="bossRush">BOSS RUSH<small>強化ボスが連続襲来</small></button>
+        <button id="onlineBtn">ONLINE PLAY<small>対戦・最大10人協力</small></button>
+        <button id="dailyBtn" class="daily-btn">DAILY CHALLENGE<small id="dailySub">毎日変わる特別ルール</small></button>
+        <button id="seasonalRaid" class="season-btn">SEASONAL RAID<small id="seasonSub">年中行事イベント</small></button>
+      </div>
+      <div class="menu-foot">
+        <span id="best"></span>
+        <span id="rewards"></span>
+        <button id="soundToggle" class="toggle" role="switch" aria-checked="true">SOUND ON</button>
+        <button id="helpBtn" class="toggle">操作方法</button>
+        <button id="settingsBtn" class="toggle">⚙ 設定</button>
+        <a id="editionLink" class="toggle edition-link" href="./infinity/"></a>
+        <span class="ver">v5.0.0</span>
+      </div>
+    </div>
+  </section>
+
+  <!-- 格納庫 -->
+  <section id="hangar" class="screen" hidden>
+    <div class="panel hangar-panel">
+      <h2>HANGAR <span id="hangarCoins" class="coins"></span></h2>
+      <div class="tabs" role="tablist">
+        <button data-tab="ships" class="tab on">機体</button>
+        <button data-tab="weapons" class="tab">武器</button>
+        <button data-tab="maps" class="tab">マップ</button>
+        <button data-tab="perks" class="tab">強化</button>
+        <button data-tab="special" class="tab">スペシャル</button>
+        <button data-tab="ach" class="tab">実績</button>
+      </div>
+      <div id="hangarList" class="shop-list"></div>
+      <button class="back">← 戻る</button>
+    </div>
+  </section>
+
+  <!-- ストーリー -->
+  <section id="storyMap" class="screen" hidden>
+    <div class="panel">
+      <h2>STORY</h2>
+      <div id="storyRoute" class="story-route" aria-hidden="true"></div>
+      <div id="stageList" class="stage-list"></div>
+      <p id="stageLore" class="stage-lore">ステージを選ぶと物語が表示されます。</p>
+      <button class="back">← 戻る</button>
+    </div>
+  </section>
+
+  <!-- オンライン -->
+  <section id="online" class="screen" hidden>
+    <div class="panel">
+      <h2>ONLINE PLAY</h2>
+      <div id="lobby">
+        <label class="field">名前 <input id="playerName" maxlength="16" placeholder="PLAYER"></label>
+        <h3 class="sub-h" id="grpHead">グループで遊ぶ（最大10人・モードはあとで選択）</h3>
+        <div class="row">
+          <button id="createRoom">グループを作る</button>
+        </div>
+        <div class="row">
+          <input id="joinCode" maxlength="6" placeholder="招待コード" autocapitalize="characters">
+          <button id="joinRoom">グループに入る</button>
+        </div>
+        <h3 class="sub-h" id="qmHead">クイックマッチ（知らない人と2人で）</h3>
+        <div class="seg" role="radiogroup">
+          <label><input type="radio" name="onlineMode" value="duel" checked> 1対1 対戦</label>
+          <label><input type="radio" name="onlineMode" value="coop"> 2人 協力</label>
+        </div>
+        <div class="row" id="quickSizeRow" hidden>
+          <label class="field">人数 <input id="quickSize" type="number" min="2" value="2" inputmode="numeric"></label>
+        </div>
+        <div class="row">
+          <button id="quickMatch">クイックマッチ</button>
+        </div>
+        <div class="row">
+          <button id="cancelMatch" class="small" hidden>検索をキャンセル</button>
+          <button id="reconnect" class="small" hidden>↻ 再接続・再検索</button>
+          <button id="refreshRooms" class="small">公開グループ一覧を更新</button>
+        </div>
+        <ul id="roomList" class="room-list"></ul>
+      </div>
+      <div id="roomView" hidden>
+        <p>招待コード <b id="roomCode" class="code"></b> <span id="roomMode"></span></p>
+        <ul id="roster" class="roster"></ul>
+        <div class="seg" role="radiogroup" aria-label="モード">
+          <label><input type="radio" name="groupMode" value="coop" checked> 協力（全員で敵と戦う）</label>
+          <label><input type="radio" name="groupMode" value="duel"> 対戦（最後の1人が勝ち・3本先取）</label>
+        </div>
+        <p id="modeHint" class="status"></p>
+        <div class="row">
+          <button id="startRoom">ゲーム開始</button>
+          <button id="leaveRoom">退出</button>
+        </div>
+      </div>
+      <p id="netStatus" class="status" aria-live="polite"></p>
+      <button class="back">← 戻る</button>
+    </div>
+  </section>
+
+  <!-- レベルアップ -->
+  <section id="levelUp" class="screen overlay" hidden>
+    <div class="panel">
+      <h2>LEVEL UP</h2>
+      <div id="choices" class="choices"></div>
+    </div>
+  </section>
+
+  <!-- ポーズ -->
+  <section id="pause" class="screen overlay" hidden>
+    <div class="panel">
+      <h2>PAUSED</h2>
+      <div class="row col">
+        <button id="resume">再開</button>
+        <button id="quit">タイトルへ</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- 結果 -->
+  <section id="over" class="screen overlay" hidden>
+    <div class="panel">
+      <h2 id="overTitle"></h2>
+      <p id="overSub"></p>
+      <p id="overCoins" class="over-coins"></p>
+      <ul id="overAch" class="over-ach"></ul>
+      <div class="row col">
+        <button id="nextStage" hidden>次のステージへ</button>
+        <button id="retry">もう一度</button>
+        <button id="toMenu">タイトルへ</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- 設定 -->
+  <section id="settings" class="screen overlay" hidden>
+    <div class="panel settings-panel">
+      <h2>SETTINGS</h2>
+      <div class="option"><div><b>3D表示</b><small>Three.js（WebGPU / WebGL2）で立体表示</small></div><button id="set3d" class="switch" role="switch" aria-checked="false" aria-label="3D表示"><i></i></button></div>
+      <p id="engineStatus" class="engine-status">描画エンジン：2D Canvas</p>
+      <div class="option"><div><b>描画品質</b><small>低負荷は解像度とエフェクトを抑えます</small></div>
+        <select id="setQuality" aria-label="描画品質"><option value="balanced">標準</option><option value="high">高品質</option><option value="low">低負荷</option></select></div>
+      <div class="option"><div><b>オートエイム</b><small>照準方向の近くにいる敵をロック</small></div><button id="setAutoAim" class="switch" role="switch" aria-checked="false" aria-label="オートエイム"><i></i></button></div>
+      <div class="option"><div><b>自動低負荷</b><small>処理落ちが続いたら自動で低負荷モードに切り替え</small></div><button id="setAutoLow" class="switch" role="switch" aria-checked="true" aria-label="自動低負荷"><i></i></button></div>
+      <div class="option"><div><b>効果音</b><small>射撃・撃破・ボス戦など</small></div><button id="setSound" class="switch" role="switch" aria-checked="true" aria-label="効果音"><i></i></button></div>
+      <div class="option"><div><b>オンライン</b><small id="netLabel">未接続</small></div><span id="netDot" class="net-dot offline"></span></div>
+      <button id="closeSettings">保存して戻る</button>
+    </div>
+  </section>
+
+  <!-- 操作説明 -->
+  <section id="help" class="screen overlay" hidden>
+    <div class="panel">
+      <h2>操作方法</h2>
+      <table class="help">
+        <tr><th>移動</th><td>WASD / 矢印キー ・ 画面左側をドラッグ</td></tr>
+        <tr><th>照準・射撃</th><td>マウス＋クリック（J キーでも射撃）・ 画面右側をドラッグ</td></tr>
+        <tr><th>ダッシュ</th><td>Space / Shift / 右クリック ・ DASH ボタン（無敵時間あり）</td></tr>
+        <tr><th>ノヴァ</th><td>E / Q ・ NOVA ボタン（周囲の敵弾を消し衝撃波）</td></tr>
+        <tr><th>一時停止</th><td>Esc / P</td></tr>
+      </table>
+      <p>敵を倒して経験値を集めるとレベルアップ。3つの強化から1つを選べます。</p>
+      <button class="back-overlay">閉じる</button>
+    </div>
+  </section>
+
+  <script type="module" src="../js/main.js?v=5.0.0"></script>
+</body>
+</html>
