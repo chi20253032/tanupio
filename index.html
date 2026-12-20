@@ -7,7 +7,7 @@
   <meta name="description" content="PC・タブレット・スマートフォン対応のネオンアクションシューター">
   <title>TANUPIO: NEON ARENA</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 16 16%22%3E%3Cpath d=%22M14 8 3 2l2 6-2 6z%22 fill=%22%234cc9f0%22/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="style.css?v=5.0.0">
+  <link rel="stylesheet" href="style.css?v=5.1.0">
 </head>
 <body>
   <canvas id="game3d" aria-hidden="true" hidden></canvas>
@@ -78,7 +78,7 @@
         <button id="helpBtn" class="toggle">操作方法</button>
         <button id="settingsBtn" class="toggle">⚙ 設定</button>
         <a id="editionLink" class="toggle edition-link" href="./infinity/"></a>
-        <span class="ver">v5.0.0</span>
+        <span class="ver">v5.1.0</span>
       </div>
     </div>
   </section>
@@ -204,6 +204,8 @@
       <div class="option"><div><b>描画品質</b><small>低負荷は解像度とエフェクトを抑えます</small></div>
         <select id="setQuality" aria-label="描画品質"><option value="balanced">標準</option><option value="high">高品質</option><option value="low">低負荷</option></select></div>
       <div class="option"><div><b>オートエイム</b><small>照準方向の近くにいる敵をロック</small></div><button id="setAutoAim" class="switch" role="switch" aria-checked="false" aria-label="オートエイム"><i></i></button></div>
+      <div class="option"><div><b>移動速度を固定</b><small>強化に関係なく、通常版の標準速度の1.25倍で動く</small></div><button id="setFixedSpeed" class="switch" role="switch" aria-checked="false" aria-label="移動速度を固定"><i></i></button></div>
+      <div class="option"><div><b>レベルアップ無効</b><small>経験値を集めてもレベルアップ（強化選択）しない</small></div><button id="setNoLevelUp" class="switch" role="switch" aria-checked="false" aria-label="レベルアップ無効"><i></i></button></div>
       <div class="option"><div><b>自動低負荷</b><small>処理落ちが続いたら自動で低負荷モードに切り替え</small></div><button id="setAutoLow" class="switch" role="switch" aria-checked="true" aria-label="自動低負荷"><i></i></button></div>
       <div class="option"><div><b>効果音</b><small>射撃・撃破・ボス戦など</small></div><button id="setSound" class="switch" role="switch" aria-checked="true" aria-label="効果音"><i></i></button></div>
       <div class="option"><div><b>オンライン</b><small id="netLabel">未接続</small></div><span id="netDot" class="net-dot offline"></span></div>
@@ -227,6 +229,6 @@
     </div>
   </section>
 
-  <script type="module" src="js/main.js?v=5.0.0"></script>
+  <script type="module" src="js/main.js?v=5.1.0"></script>
 </body>
 </html>

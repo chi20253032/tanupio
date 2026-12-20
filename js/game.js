@@ -1,8 +1,8 @@
 // ゲーム本体：シミュレーションと描画
 import { W, H, VIEW, SEASONS, RUSH_BOSSES, ENEMIES, UPGRADES, STAGES, HIDDEN_BOSS, PLAYER_COLORS,
-  WEAPONS, SHIPS, mapById, NEW_BOSSES, DAILY_GOAL, MAXTUNE_LEVEL, INFINITY } from './data.js?v=5.0.0';
-import { sfx } from './audio.js?v=5.0.0';
-import { aiControl } from './ai.js?v=5.0.0';
+  WEAPONS, SHIPS, mapById, NEW_BOSSES, DAILY_GOAL, MAXTUNE_LEVEL, INFINITY } from './data.js?v=5.1.0';
+import { sfx } from './audio.js?v=5.1.0';
+import { aiControl } from './ai.js?v=5.1.0';
 
 const rand = (a, b) => a + Math.random() * (b - a);
 const pick = arr => arr[Math.floor(Math.random() * arr.length)];
@@ -72,7 +72,7 @@ export class Game {
     this.paused = false;
     this.shake = 0;
     // 設定：auto-aim（向いている方向の敵をロック）、描画品質、3D表示
-    this.settings = { autoAim: false, quality: 'balanced', graphics3D: false, autoLow: true };
+    this.settings = { autoAim: false, quality: 'balanced', graphics3D: false, autoLow: true, fixedSpeed: false, noLevelUp: false };
     this.r3d = null;
     this.stars = Array.from({ length: 90 }, () => ({ x: Math.random() * W, y: Math.random() * H, s: Math.random() * 1.6 + 0.3 }));
     this.reset();
@@ -411,8 +411,10 @@ export class Game {
     if (p.dashT > 0) { p.dashT -= dt; p.vx = p.dvx; p.vy = p.dvy; }
     else {
       const acc = Math.min(1, dt * 14);
-      p.vx += (mx * p.st.speed - p.vx) * acc;
-      p.vy += (my * p.st.speed - p.vy) * acc;
+      // 設定「移動速度を固定」：強化に関係なく通常版の標準速度の1.25倍（自分の機体のみ）
+      const spd = this.settings.fixedSpeed && p.ctrl === 'local' ? 260 * 1.25 : p.st.speed;
+      p.vx += (mx * spd - p.vx) * acc;
+      p.vy += (my * spd - p.vy) * acc;
     }
     p.x = clamp(p.x + p.vx * dt, p.r, W - p.r);
     p.y = clamp(p.y + p.vy * dt, p.r, H - p.r);
@@ -1010,6 +1012,7 @@ export class Game {
   gainXp(v) {
     const lead = this.local || this.players[0];
     if (!lead) return;
+    if (this.settings.noLevelUp && lead.ctrl === 'local') return; // 設定「レベルアップ無効」
     lead.xp += v * this.xpMul * (1 + lead.st.xpBonus);
     while (lead.xp >= lead.xpNext) {
       lead.xp -= lead.xpNext; lead.level++; lead.xpNext = Math.round(5 + lead.level * 3.2 + lead.level ** 1.5);
