@@ -1,5 +1,5 @@
 // 自律AI：脅威評価・距離管理・弾回避・スキル判断
-import { W, H } from './data.js?v=3.0.0';
+import { W, H } from './data.js?v=4.0.0';
 
 export function aiControl(game, p, dt) {
   const duel = !game.hasEnemies;

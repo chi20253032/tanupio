@@ -171,3 +171,6 @@ select { font: inherit; color: var(--text); background: rgba(0,0,0,.4); border: 
 .shop-item button { margin-top: 4px; padding: 6px; font-size: 13px; }
 .over-coins { color: #ffe66d; }
 .over-ach { list-style: none; padding: 0; margin: 0 0 8px; color: #7cffb2; font-size: 14px; }
+
+.sub-h { font-size: 14px; margin: 14px 0 6px; opacity: .8; }
+.roster .away { opacity: .45; }

@@ -1,4 +1,5 @@
 // マッチメイキングサーバーとの WebSocket 通信
+// 4.0: 切断時は自動で再接続し、同じグループ（ルーム）の同じ枠へ復帰する
 export function serverUrl() {
   const q = new URLSearchParams(location.search).get('server');
   if (q) return q;
@@ -7,41 +8,101 @@ export function serverUrl() {
   return 'wss://tanupio-matchmaking.onrender.com';
 }
 
+const RETRY_DELAYS = [500, 1000, 2000, 3000, 5000, 5000, 8000];
+const PONG_TIMEOUT = 12000; // これ以上応答がなければ回線断とみなす
+
 export class Net {
   constructor() {
     this.ws = null;
     this.handlers = {};
     this.playerId = null;
+    this.token = null;
+    this.room = null;        // 参加中のグループコード（再接続先）
     this.ping = 0;
+    this.reconnecting = false;
+    this.outbox = [];        // 再接続中に送れなかった重要メッセージ
   }
 
   on(type, fn) { this.handlers[type] = fn; return this; }
+  emit(type, msg) { this.handlers[type]?.(msg); }
 
   connect() {
     if (this.ws && this.ws.readyState <= 1) return Promise.resolve();
+    this.playerId = null; this.token = null; this.room = null;
+    return this.open(false);
+  }
+
+  open(resume) {
     return new Promise((resolve, reject) => {
       const ws = new WebSocket(serverUrl());
       this.ws = ws;
+      let welcomed = false;
       const timer = setTimeout(() => { ws.close(); reject(new Error('サーバーに接続できません（起動に時間がかかる場合があります）')); }, 15000);
       ws.onopen = () => {
-        clearTimeout(timer);
-        this.pingTimer = setInterval(() => this.send({ type: 'ping', at: Date.now() }), 4000);
-        resolve();
+        this.lastPong = Date.now();
+        clearInterval(this.pingTimer);
+        this.pingTimer = setInterval(() => {
+          if (Date.now() - this.lastPong > PONG_TIMEOUT) { ws.close(); return; } // 無応答 → 再接続へ
+          this.send({ type: 'ping', at: Date.now() });
+        }, 3000);
       };
-      ws.onerror = () => { clearTimeout(timer); reject(new Error('接続エラー')); };
-      ws.onclose = () => { clearInterval(this.pingTimer); this.handlers.close?.(); };
+      ws.onerror = () => { clearTimeout(timer); if (!welcomed) reject(new Error('接続エラー')); };
+      ws.onclose = () => {
+        clearTimeout(timer);
+        clearInterval(this.pingTimer);
+        if (this.ws !== ws) return;
+        if (!welcomed) reject(new Error('接続エラー'));
+        // グループ参加中に切れたら自動で復帰を試みる
+        if (!this.closing && this.room && this.playerId && this.token) this.reconnect();
+        else this.emit('close', { intentional: !!this.closing });
+      };
       ws.onmessage = ev => {
         let msg;
         try { msg = JSON.parse(ev.data); } catch { return; }
-        if (msg.type === 'pong') { this.ping = Date.now() - msg.at; this.handlers.ping?.(this.ping); return; }
-        if (msg.playerId && !this.playerId) this.playerId = msg.playerId;
-        this.handlers[msg.type]?.(msg);
+        if (msg.type === 'welcome') {
+          welcomed = true; clearTimeout(timer);
+          if (resume) ws.send(JSON.stringify({ type: 'resume', code: this.room, playerId: this.playerId, token: this.token }));
+          else { this.playerId = msg.playerId; this.token = msg.token; resolve(); }
+          return;
+        }
+        if (msg.type === 'pong') { this.lastPong = Date.now(); this.ping = Date.now() - msg.at; this.emit('ping', this.ping); return; }
+        if (msg.type === 'resumed') {
+          this.reconnecting = false;
+          const q = this.outbox; this.outbox = [];
+          for (const m of q) this.send(m);
+          resolve();
+        }
+        if (msg.type === 'resume-failed') { this.room = null; this.reconnecting = false; reject(new Error('復帰できませんでした')); }
+        if (msg.code && ['room-created', 'room-joined', 'matched'].includes(msg.type)) this.room = msg.code;
+        this.emit(msg.type, msg);
       };
     });
   }
 
-  send(obj) { if (this.ws?.readyState === 1) this.ws.send(JSON.stringify(obj)); }
-  game(data) { this.send({ type: 'game-data', data }); }
-  leave() { this.send({ type: 'leave' }); }
-  close() { this.ws?.close(); this.ws = null; this.playerId = null; }
+  async reconnect() {
+    if (this.reconnecting) return;
+    this.reconnecting = true;
+    for (let i = 0; i < RETRY_DELAYS.length && this.reconnecting && this.room; i++) {
+      this.emit('reconnecting', { attempt: i + 1, max: RETRY_DELAYS.length });
+      await new Promise(r => setTimeout(r, RETRY_DELAYS[i]));
+      if (this.closing || !this.room) break;
+      try { await this.open(true); return; } catch (e) { if (!this.room) break; }
+    }
+    this.reconnecting = false;
+    this.room = null;
+    this.emit('close', { intentional: false, failed: true });
+  }
+
+  send(obj) {
+    if (this.ws?.readyState === 1 && !(this.reconnecting && obj.type !== 'resume')) { this.ws.send(JSON.stringify(obj)); return true; }
+    return false;
+  }
+  // 位置などの高頻度データは再接続中は捨て、開始・ラウンドなど重要なものは貯めて後で送る
+  game(data) {
+    const msg = { type: 'game-data', data };
+    if (!this.send(msg) && this.reconnecting && !['p', 'shot', 'w', 'hit'].includes(data?.k)) this.outbox.push(msg);
+  }
+  get connected() { return this.ws?.readyState === 1 || this.reconnecting; }
+  leave() { this.send({ type: 'leave' }); this.room = null; }
+  close() { this.closing = true; this.reconnecting = false; this.room = null; this.ws?.close(); this.ws = null; this.playerId = null; setTimeout(() => { this.closing = false; }, 0); }
 }
