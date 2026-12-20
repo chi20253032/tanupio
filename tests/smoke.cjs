@@ -549,7 +549,14 @@ const snap = page => page.evaluate(() => window.__NEON_TEST__.snapshot());
       // フェーズ移行
       b.hp = b.maxHp * 0.6; g.updateBoss(b, p, 1 / 60, 1, 0, 300); r.phase = b.phase; r.phaseShield = b.shieldT > 0;
       g.render();
-      b.shieldT = 0; g.damageEnemy(b, 1e300, p.id);
+      // 適応進化：60秒以内の一撃では倒れず最大HPが増える
+      b.shieldT = 0; const mx0 = b.maxHp; g.damageEnemy(b, b.hp * 10, p.id); r.evolved = b.hp > 0 && b.maxHp > mx0;
+      // 回復封印
+      g.update(1 / 60); r.sealed = g.infActive; p.hp = p.maxHp / 2; const h1 = p.hp; g.update(1 / 60); r.healed = p.hp > h1;
+      // 真ダメージ死では復活しない
+      g.godMode = false; p.revives = 5; p.tinv = 0; p.hp = 1; g.hurtPlayer(p, 0, b.x, b.y, 0.1); r.dead = !p.alive; r.revLeft = p.revives;
+      p.alive = true; p.hp = p.maxHp; g.godMode = true;
+      b.shieldT = 0; b.born = g.time - 61; g.damageEnemy(b, 1e300, p.id);
       return r;
     });
     assert.equal(ib.name, '∞ INFINITY CORE'); assert.ok(ib.inf);
@@ -559,6 +566,7 @@ const snap = page => page.evaluate(() => window.__NEON_TEST__.snapshot());
     assert.ok(Math.abs(ib.trueHit - ib.expect) < 1, `真ダメージが通らない ${ib.trueHit}`);
     assert.ok(ib.beam && ib.hole && ib.truBullets > 0, 'ボスの攻撃');
     assert.equal(ib.phase, 2); assert.ok(ib.phaseShield);
+    assert.ok(ib.evolved, '適応進化'); assert.ok(ib.sealed && !ib.healed, '回復封印'); assert.ok(ib.dead && ib.revLeft === 5, '真ダメージで復活しない');
     await inf.locator('#over').waitFor({ state: 'visible' });
     assert.equal(await inf.locator('#overTitle').textContent(), 'INFINITY CLEARED');
     assert.ok((await inf.evaluate(() => window.__NEON_TEST__.profile())).ach.infinity, '∞実績');

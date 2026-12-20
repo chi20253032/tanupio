@@ -1,6 +1,6 @@
 // マッチメイキングサーバーとの WebSocket 通信
 // 4.0: 切断時は自動で再接続し、同じグループ（ルーム）の同じ枠へ復帰する
-import { INFINITY } from './data.js?v=5.2.1';
+import { INFINITY } from './data.js?v=5.3.0';
 
 function baseUrl() {
   const q = new URLSearchParams(location.search).get('server');
