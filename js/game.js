@@ -1,8 +1,8 @@
 // ゲーム本体：シミュレーションと描画
 import { W, H, VIEW, SEASONS, RUSH_BOSSES, ENEMIES, UPGRADES, STAGES, HIDDEN_BOSS, PLAYER_COLORS,
-  WEAPONS, SHIPS, mapById, NEW_BOSSES, DAILY_GOAL, MAXTUNE_LEVEL, INF_VALUE, INFINITY } from './data.js?v=5.4.0';
-import { sfx } from './audio.js?v=5.4.0';
-import { aiControl } from './ai.js?v=5.4.0';
+  WEAPONS, SHIPS, mapById, NEW_BOSSES, DAILY_GOAL, MAXTUNE_LEVEL, INF_VALUE, INFINITY } from './data.js?v=5.5.0';
+import { sfx } from './audio.js?v=5.5.0';
+import { aiControl } from './ai.js?v=5.5.0';
 
 const rand = (a, b) => a + Math.random() * (b - a);
 const pick = arr => arr[Math.floor(Math.random() * arr.length)];
@@ -58,6 +58,7 @@ function applyLoadout(p, lo = {}) {
   if (pk.nova) p.st.novaCd *= 0.92 ** pk.nova; // 上限なしでも0にならないよう乗算
   if (pk.omega) { p.maxHp += 20 * pk.omega; p.hp = p.maxHp; p.st.dmg *= 1.08 ** pk.omega; p.st.rate *= 1.05 ** pk.omega; }
   // マキシマムチューン：全強化をレベル100で開始（1回で効果最大のものは1回）
+  if (lo.breaker) p.breaker = true;
   if (lo.infTune) lo.maxTune = true;
   if (lo.maxTune) for (const up of UPGRADES) {
     const n = up.max ? Math.min(up.max, MAXTUNE_LEVEL) : MAXTUNE_LEVEL;
@@ -124,7 +125,7 @@ export class Game {
     const lo = { ...(opts.loadout || {}), useShipColor: !mode.startsWith('online') };
     // 通常版の対戦は公平に：永続強化・最強アイテム・マキシマムチューンは無効（インフィニティは制限なし）
     if (DUEL_MODES.has(mode) && !INFINITY) {
-      lo.perks = {}; lo.maxTune = false; lo.infTune = false;
+      lo.perks = {}; lo.maxTune = false; lo.infTune = false; lo.breaker = false;
       if (SHIPS.find(x => x.id === lo.ship)?.best) lo.ship = 'vanguard';
       if (WEAPONS.find(x => x.id === lo.weapon)?.best) lo.weapon = 'blaster';
     }
@@ -321,7 +322,7 @@ export class Game {
     }
     const hp = Math.min(1e290, Math.max(5000, power * 60) * tier);
     const e = this.spawnBoss({ ...INF_BOSS, name: INF_BOSS.name + (tier > 1 ? ` Ω${tier}` : ''), hp }, 'inf-boss');
-    Object.assign(e, { inf: true, phase: 1, sp: 90, dmg: 0, beam: null, hole: 0, shieldT: 2, born: this.time, minTime: 60, dpsAcc: 0, dpsT: 0, evo: 0 });
+    Object.assign(e, { inf: true, phase: 1, sp: 90, dmg: 0, beam: null, hole: 0, shieldT: 2, born: this.time, minTime: this.players.some(p => p.breaker) ? 20 : 60, dpsAcc: 0, dpsT: 0, evo: 0 });
     this.banner('⚠ ∞ INFINITY CORE ⚠ 攻撃は回避・無敵を貫通する');
     return e;
   }
@@ -348,7 +349,7 @@ export class Game {
       e.hole -= dt;
       for (const p of targets) {
         const dx = e.x - p.x, dy = e.y - p.y, d = Math.hypot(dx, dy) || 1;
-        if (d < 1100) { const pull = (260 + e.phase * 60) * dt; p.x += dx / d * pull; p.y += dy / d * pull; }
+        if (d < 1100 && !p.breaker) { const pull = (260 + e.phase * 60) * dt; p.x += dx / d * pull; p.y += dy / d * pull; }
         if (d < e.r + p.r + 20) this.hurtPlayer(p, 0, e.x, e.y, 0.1);
       }
     }
@@ -958,7 +959,7 @@ export class Game {
 
   damageEnemy(e, dmg, owner, crit, chained = false) {
     if (e.hp <= 0) return;
-    if (e.shieldT > 0) { e.flash = 0.04; return; } // ∞ボスの登場・フェーズ移行時の無敵
+    if (e.shieldT > 0 && !this.players.find(p => p.id === owner)?.breaker) { e.flash = 0.04; return; } // ∞ボスの登場・フェーズ移行時の無敵
     if (e.inf) dmg = this.infAdapt(e, dmg);
     e.hp -= dmg; e.flash = 0.08;
     const src = this.players.find(p => p.id === owner);
@@ -1013,8 +1014,8 @@ export class Game {
     if (tru) {
       // 真ダメージ：回避・装甲・シールド・無敵時間を無視（専用の短い無敵だけ）
       if ((p.tinv || 0) > this.time) return;
-      p.tinv = this.time + 0.35;
-      p.hp -= Math.max(dmg, p.maxHp * tru);
+      p.tinv = this.time + (p.breaker ? 0.8 : 0.35);
+      p.hp -= Math.max(dmg, p.maxHp * tru) * (p.breaker ? 0.5 : 1);
       this.burst(p.x, p.y, '#ffe66d', 10, 200);
       if (p.ctrl === 'local') { sfx('hurt'); this.shake = Math.max(this.shake, 9); this.hooks.onHurt?.(); }
       if (p.hp > 0) return;

@@ -121,6 +121,7 @@ export const PERKS = [
 export const MAXTUNE_LEVEL = 100;
 export const INF_VALUE = 1e250; // ∞チューンの「無限」（計算・通信が壊れない範囲の実質無限）
 export const SPECIALS = [
+  { id: 'breaker', name: '∞ コアブレイカー【対∞ボス】', cost: 30000, desc: '∞ INFINITY CORE 対策：真ダメージ半減＆被弾後の無敵0.8秒・ブラックホールの吸引無効・フェーズ移行の無敵を貫通・適応進化の基準を60秒→20秒に短縮（格納庫でON/OFF）' },
   { id: 'inftune',   name: '∞ インフィニティチューン【最強】', cost: 50000, desc: '全ての強化とショップのパワーアップを∞にした状態でゲーム開始（攻撃力・HP・回避・会心・ノヴァなど。格納庫でON/OFF）' },
   { id: 'maxtune',   name: 'マキシマムチューン', cost: 20000, desc: '全ての強化をレベル100にした状態でゲーム開始（格納庫でON/OFF）' },
   { id: 'omegapack', name: 'オメガパック',       cost: 18000, desc: 'OMEGA・オメガキャノン・NEON SANCTUM・マキシマムチューン・オメガコアLv10 のセット（約40%お得）',
