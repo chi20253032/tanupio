@@ -58,6 +58,18 @@ const snap = page => page.evaluate(() => window.__NEON_TEST__.snapshot());
     await page.evaluate(() => { const t = window.__NEON_TEST__; t.clearEnemies(); const p = t.snapshot(); t.addEnemy('sniper', p.x + 600, p.y); t.step(1 / 60, 200); });
     assert.ok((await snap(page)).enemyBulletCount > 0 || (await snap(page)).kills > 1, '狙撃型が撃たない');
 
+    // 全弾オートエイム：拡散・後方・側方の弾もすべて敵へ向かう
+    const aimOk = await page.evaluate(() => {
+      const t = window.__NEON_TEST__, g = t.game, p = g.local; t.clearEnemies();
+      const old = { ...p.st }; p.st.multi = 6; p.st.back = 2; p.st.side = 2; g.settings.autoAim = true;
+      t.addEnemy('tank', p.x - 300, p.y + 250); t.addEnemy('tank', p.x + 50, p.y - 400);
+      const n0 = g.bullets.length; p.fireCd = 0; g.fire(p, 1 / 60);
+      const bs = g.bullets.slice(n0);
+      const ok = bs.length >= 10 && bs.every(b => g.enemies.some(e => { const a = Math.atan2(e.y - b.y, e.x - b.x), d = Math.atan2(b.vy, b.vx); return Math.abs(Math.atan2(Math.sin(a - d), Math.cos(a - d))) < 0.2; }));
+      Object.assign(p.st, old); g.settings.autoAim = false; t.clearEnemies(); return ok;
+    });
+    assert.ok(aimOk, '全弾オートエイム');
+
     // レベルアップUI
     await page.evaluate(() => window.__NEON_TEST__.gainXp(6));
     await page.locator('#levelUp').waitFor({ state: 'visible' });

@@ -1,10 +1,10 @@
 // 画面遷移・HUD・オンラインロビー
-import { Game, MODE_NAMES, SAVE_MODES } from './game.js?v=5.3.0';
+import { Game, MODE_NAMES, SAVE_MODES } from './game.js?v=5.3.1';
 import { STAGES, UPGRADES, ENEMIES, SEASONS, activeSeason, nextSeason, jstMonthDay,
-  WEAPONS, SHIPS, MAPS, ACHIEVEMENTS, PERKS, DAILY_MODS, DAILY_GOAL, SPECIALS, INFINITY, STORE_PREFIX } from './data.js?v=5.3.0';
-import { setupInput } from './input.js?v=5.3.0';
-import { sfx, isSoundOn, setSound } from './audio.js?v=5.3.0';
-import { Net } from './net.js?v=5.3.0';
+  WEAPONS, SHIPS, MAPS, ACHIEVEMENTS, PERKS, DAILY_MODS, DAILY_GOAL, SPECIALS, INFINITY, STORE_PREFIX } from './data.js?v=5.3.1';
+import { setupInput } from './input.js?v=5.3.1';
+import { sfx, isSoundOn, setSound } from './audio.js?v=5.3.1';
+import { Net } from './net.js?v=5.3.1';
 
 const $ = id => document.getElementById(id);
 const TEST = new URLSearchParams(location.search).has('test');
@@ -410,7 +410,7 @@ async function apply3D() {
     status.textContent = '3Dエンジンを読み込み中…';
     try {
       c3.hidden = false;
-      const { create3D } = await import('./render3d.js?v=5.3.0');
+      const { create3D } = await import('./render3d.js?v=5.3.1');
       // WebGPU が使えない場合は WebGL2 で再試行
       game.r3d = await create3D(c3).catch(() => create3D(c3, { forceWebGL: true }));
     } catch (e) {
