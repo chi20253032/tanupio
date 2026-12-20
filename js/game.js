@@ -1,8 +1,8 @@
 // ゲーム本体：シミュレーションと描画
 import { W, H, VIEW, SEASONS, RUSH_BOSSES, ENEMIES, UPGRADES, STAGES, HIDDEN_BOSS, PLAYER_COLORS,
-  WEAPONS, SHIPS, mapById, NEW_BOSSES, DAILY_GOAL, MAXTUNE_LEVEL, INFINITY } from './data.js?v=5.3.0';
-import { sfx } from './audio.js?v=5.3.0';
-import { aiControl } from './ai.js?v=5.3.0';
+  WEAPONS, SHIPS, mapById, NEW_BOSSES, DAILY_GOAL, MAXTUNE_LEVEL, INFINITY } from './data.js?v=5.3.1';
+import { sfx } from './audio.js?v=5.3.1';
+import { aiControl } from './ai.js?v=5.3.1';
 
 const rand = (a, b) => a + Math.random() * (b - a);
 const pick = arr => arr[Math.floor(Math.random() * arr.length)];
@@ -527,6 +527,8 @@ export class Game {
     const V = [Math.round(p.x), Math.round(p.y), +p.angle.toFixed(3), n, +Math.min(w.spread || 0.12, Math.PI * 2 / n).toFixed(4), st.back, st.side,
       +(st.dmg * rage * (times > 1 ? times : 1)).toPrecision(6), Math.round(Math.min(st.bspeed, 1e9)), +(4 * st.bsize).toPrecision(5), st.pierce, w.kind || 0,
       Math.max(w.aoe || 0, st.aoe), Math.round((w.life || 1.4) * 100), (st.bounce || st.homing || st.split || st.burn || st.frost) ? { bo: st.bounce, ho: st.homing, sp: st.split, bu: st.burn, fr: st.frost } : 0, w.pellets ? 1 : 0];
+    // オートエイム：全弾がそれぞれ近くの敵を狙う
+    if (p.ctrl === 'local' && (this.settings.autoAim || st.auto) && this.hasEnemies) V.push(1);
     this.spawnVolley(V, p, true);
     if (p.ctrl === 'local') sfx('shoot');
     if (p.ctrl === 'local') this.outVol.push(V);
@@ -534,9 +536,13 @@ export class Game {
 
   // ボレーから弾を生成（ローカルでもリモートでも同じ形になる）
   spawnVolley(V, p, own) {
-    const [x, y, a, n, spread, back, side, dmg, sp, r, pierce, kind, aoe, life, fx, jit] = V;
+    const [x, y, a, n, spread, back, side, dmg, sp, r, pierce, kind, aoe, life, fx, jit, aim] = V;
     const st = p.st;
-    const mk = ang => {
+    const tg = aim ? this.aimTargets(x, y, n + back + side * 2) : null;
+    let ti = 0;
+    const mk = ang0 => {
+      let ang = ang0;
+      if (tg) { const t = tg[ti++ % tg.length]; ang = Math.atan2(t.y - y, t.x - x) + (tg.length === 1 && n > 1 ? (ang0 - a) * 0.15 : 0); }
       const crit = own && Math.random() < st.crit;
       this.bullets.push({ x: x + Math.cos(ang) * 20, y: y + Math.sin(ang) * 20, vx: Math.cos(ang) * sp, vy: Math.sin(ang) * sp, r,
         dmg: dmg * (crit ? st.critMul : 1), crit, pierce, owner: p.id, color: p.color, life: life / 100, hitIds: [], kind, aoe, fx: fx || null, bounce: fx?.bo || 0,
@@ -1319,6 +1325,15 @@ export class Game {
 
   // ---------- エフェクト ----------
   // オートエイム：照準方向 ±75° 以内で最も近い敵
+  // 全弾オートエイム用：近い順の敵リスト（見つからなければ null）
+  aimTargets(x, y, count) {
+    const list = [];
+    for (const e of this.enemies) { const d = (e.x - x) ** 2 + (e.y - y) ** 2; if (d < 900 * 900) list.push([d, e]); }
+    if (!list.length) return null;
+    list.sort((a, b) => a[0] - b[0]);
+    return list.slice(0, Math.max(1, Math.min(count, 64))).map(v => v[1]);
+  }
+
   coneTarget(p, facing) {
     let best = null, bd = 650;
     for (const e of this.enemies) {
