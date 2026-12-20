@@ -1,10 +1,10 @@
 // 画面遷移・HUD・オンラインロビー
-import { Game, MODE_NAMES, SAVE_MODES } from './game.js?v=5.0.0';
+import { Game, MODE_NAMES, SAVE_MODES } from './game.js?v=5.1.0';
 import { STAGES, UPGRADES, ENEMIES, SEASONS, activeSeason, nextSeason, jstMonthDay,
-  WEAPONS, SHIPS, MAPS, ACHIEVEMENTS, PERKS, DAILY_MODS, DAILY_GOAL, SPECIALS, INFINITY, STORE_PREFIX } from './data.js?v=5.0.0';
-import { setupInput } from './input.js?v=5.0.0';
-import { sfx, isSoundOn, setSound } from './audio.js?v=5.0.0';
-import { Net } from './net.js?v=5.0.0';
+  WEAPONS, SHIPS, MAPS, ACHIEVEMENTS, PERKS, DAILY_MODS, DAILY_GOAL, SPECIALS, INFINITY, STORE_PREFIX } from './data.js?v=5.1.0';
+import { setupInput } from './input.js?v=5.1.0';
+import { sfx, isSoundOn, setSound } from './audio.js?v=5.1.0';
+import { Net } from './net.js?v=5.1.0';
 
 const $ = id => document.getElementById(id);
 const TEST = new URLSearchParams(location.search).has('test');
@@ -389,6 +389,8 @@ function syncSettings() {
   $('set3d').setAttribute('aria-checked', String(game.settings.graphics3D));
   $('setAutoAim').setAttribute('aria-checked', String(game.settings.autoAim));
   $('setAutoLow').setAttribute('aria-checked', String(game.settings.autoLow !== false));
+  $('setFixedSpeed').setAttribute('aria-checked', String(!!game.settings.fixedSpeed));
+  $('setNoLevelUp').setAttribute('aria-checked', String(!!game.settings.noLevelUp));
   $('setQuality').value = game.settings.quality;
   const online = !!net.ws && net.ws.readyState === 1;
   $('netDot').classList.toggle('offline', !online);
@@ -406,7 +408,7 @@ async function apply3D() {
     status.textContent = '3Dエンジンを読み込み中…';
     try {
       c3.hidden = false;
-      const { create3D } = await import('./render3d.js?v=5.0.0');
+      const { create3D } = await import('./render3d.js?v=5.1.0');
       // WebGPU が使えない場合は WebGL2 で再試行
       game.r3d = await create3D(c3).catch(() => create3D(c3, { forceWebGL: true }));
     } catch (e) {
@@ -429,6 +431,8 @@ $('settingsBtn').onclick = openSettings;
 $('btnSettings').onclick = openSettings;
 $('set3d').onclick = () => { game.settings.graphics3D = !game.settings.graphics3D; saveSettings(); apply3D(); };
 $('setAutoAim').onclick = () => { game.settings.autoAim = !game.settings.autoAim; saveSettings(); };
+$('setFixedSpeed').onclick = () => { game.settings.fixedSpeed = !game.settings.fixedSpeed; saveSettings(); };
+$('setNoLevelUp').onclick = () => { game.settings.noLevelUp = !game.settings.noLevelUp; saveSettings(); };
 $('setAutoLow').onclick = () => { game.settings.autoLow = game.settings.autoLow === false; saveSettings(); };
 $('setQuality').onchange = e => { game.settings.quality = e.target.value; saveSettings(); game.resize(); };
 $('setSound').onclick = () => { setSound(!isSoundOn()); syncSound(); };

@@ -493,6 +493,31 @@ const snap = page => page.evaluate(() => window.__NEON_TEST__.snapshot());
     await inf.waitForTimeout(300);
     assert.equal(await inf.evaluate(() => window.__NEON_TEST__.game.local.ups.dmg), 100);
     assert.equal(await inf.locator('#editionLink').getAttribute('href'), '../');
+    // 5.1: 移動速度固定・レベルアップ無効（デフォルトOFF）
+    assert.deepEqual(await inf.evaluate(() => { const st = window.__NEON_TEST__.game.settings; return [st.fixedSpeed, st.noLevelUp]; }), [false, false]);
+    await inf.evaluate(() => window.__NEON_TEST__.game.stop());
+    await inf.goto(URL.replace('/?', '/infinity/?')); await inf.locator('#menu').waitFor({ state: 'visible' });
+    await inf.locator('#settingsBtn').click();
+    await inf.locator('#setFixedSpeed').click(); await inf.locator('#setNoLevelUp').click();
+    assert.equal(await inf.locator('#setFixedSpeed').getAttribute('aria-checked'), 'true');
+    await inf.locator('#closeSettings').click();
+    await inf.locator('#survival').click();
+    await inf.locator('#hud').waitFor({ state: 'visible' });
+    const fs = await inf.evaluate(() => {
+      const t = window.__NEON_TEST__, g = t.game, p = g.local;
+      t.manual(true); t.clearEnemies(); p.x = 1400; p.y = 900; p.vx = p.vy = 0;
+      g.input.mx = 1; g.input.my = 0;
+      for (let i = 0; i < 60; i++) g.update(1 / 60);
+      g.input.mx = 0;
+      const lv = p.level; t.gainXp(100000);
+      return { v: Math.hypot(p.vx, p.vy), lv, lv2: p.level, ups: p.ups.dmg, choosing: g.choosing };
+    });
+    assert.ok(Math.abs(fs.v - 325) < 5, `移動速度が固定されない ${fs.v}`);
+    assert.equal(fs.lv2, fs.lv, 'レベルアップ無効が効かない');
+    assert.ok(!fs.choosing, 'レベルアップ画面が出た');
+    assert.equal(fs.ups, 100, 'マキシマムチューンは維持');
+    // 通常版の設定には影響しない
+    assert.deepEqual(await page.evaluate(() => { const st = window.__NEON_TEST__.game.settings; return [!!st.fixedSpeed, !!st.noLevelUp]; }), [false, false]);
     assert.deepEqual(inf.errors, [], 'インフィニティでエラー');
     console.log('browser smoke: OK');
   } finally {
