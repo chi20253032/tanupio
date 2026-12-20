@@ -14,7 +14,7 @@ const INF_MESSAGES_PER_SEC = 600;
 const INF_QUICK_MAX = 1000;
 const ROOM_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 
-const RESUME_GRACE_MS = Number(process.env.RESUME_GRACE_MS || 30000); // 切断後に復帰できる猶予
+const RESUME_GRACE_MS = Number(process.env.RESUME_GRACE_MS || 60000); // 切断後に復帰できる猶予
 
 const queue = [];          // クイックマッチ待機
 const rooms = new Map();   // code -> { code, name, gameMode, host, players[], quick, playing }
@@ -33,7 +33,21 @@ const broadcast = (room, value, except) => { for (const m of room.players) if (m
 // グループ（ルーム）は対戦・協力とも最大10人。クイックマッチ対戦のみ1対1
 const roomLimit = room => (room.edition === 'infinity' ? (room.quick ? room.size : Infinity) : room.quick && room.gameMode === 'duel' ? 2 : MAX_ROOM_PLAYERS);
 const limitOut = n => (Number.isFinite(n) ? n : null); // JSONでは無制限を null で表す
-const roster = room => room.players.map(m => ({ id: m.playerId, name: m.playerName, role: m === room.host ? 'host' : 'guest', away: !isOpen(m) }));
+const roster = room => room.players.map(m => ({ id: m.playerId, name: m.playerName, role: m === room.host ? 'host' : 'guest', away: !isOpen(m), ready: !!m.ready, rtt: m.rtt || 0 }));
+// ホスト引き継ぎは ping が一番良い人へ
+const bestHost = list => list.reduce((a, b) => ((b.rtt || 9999) < (a.rtt || 9999) ? b : a));
+const STAMPS = ['よろしく！', 'ナイス！', 'ありがとう', 'たすけて！', 'いくぞ！', 'GG', 'ドンマイ', '準備OK'];
+// ランキング（サーバーのメモリに保存。再起動でリセット）
+const RANK_MODES = ['survival', 'boss-rush', 'inf-raid', 'daily'];
+const rankings = { normal: {}, infinity: {} };
+for (const ed of Object.keys(rankings)) for (const m of RANK_MODES) rankings[ed][m] = [];
+function submitScore(ed, mode, name, score, wave) {
+  const list = rankings[ed]?.[mode];
+  if (!list || !(score > 0) || !isFinite(score)) return false;
+  list.push({ name: cleanName(name, 'PLAYER'), score: Math.min(score, 1e300), wave: Math.max(0, Math.floor(wave) || 0), at: Date.now() });
+  list.sort((a, b) => b.score - a.score); list.length = Math.min(list.length, 50);
+  return true;
+}
 const rosterMsg = room => ({ type: 'room-roster', players: roster(room), maxPlayers: limitOut(roomLimit(room)), gameMode: room.gameMode, playing: room.playing, hostId: room.host.playerId });
 
 function makeCode() {
@@ -65,7 +79,7 @@ function leaveRoom(socket) {
   }
   broadcast(room, { type: 'room-player-left', playerId: socket.playerId });
   if (room.host === socket) {
-    room.host = live[0];
+    room.host = bestHost(live);
     broadcast(room, { type: 'room-host', hostId: room.host.playerId });
   }
   broadcast(room, rosterMsg(room));
@@ -81,7 +95,7 @@ function dropped(socket) {
   if (!room.players.some(isOpen)) { leaveRoom(socket); return; }
   // ホストが切れたら待たずに引き継ぐ（敵の進行を止めない）。戻ってきたらゲストとして復帰
   if (room.host === socket) {
-    room.host = room.players.find(isOpen);
+    room.host = bestHost(room.players.filter(isOpen));
     broadcast(room, { type: 'room-host', hostId: room.host.playerId });
   }
   broadcast(room, { type: 'room-player-away', playerId: socket.playerId });
@@ -117,7 +131,39 @@ function pair() {
   }
 }
 const handlers = {
-  ping(socket, msg) { send(socket, { type: 'pong', at: Number(msg.at) || Date.now() }); },
+  ping(socket, msg) {
+    const r = Number(msg.rtt); if (r > 0 && r < 60000) socket.rtt = Math.round(r);
+    send(socket, { type: 'pong', at: Number(msg.at) || Date.now() });
+  },
+
+  // 準備完了の切り替え
+  ready(socket, msg) {
+    const room = rooms.get(socket.roomCode);
+    if (!room) return;
+    socket.ready = !!msg.ready;
+    broadcast(room, rosterMsg(room));
+  },
+
+  // 定型スタンプ
+  stamp(socket, msg) {
+    const room = rooms.get(socket.roomCode);
+    const i = Math.floor(Number(msg.i));
+    if (!room || !(i >= 0 && i < STAMPS.length)) return;
+    if (Date.now() - (socket.lastStamp || 0) < 800) return;
+    socket.lastStamp = Date.now();
+    broadcast(room, { type: 'stamp', from: socket.playerId, name: socket.playerName, i, text: STAMPS[i] });
+  },
+
+  'submit-score'(socket, msg) {
+    if (Date.now() - (socket.lastScore || 0) < 3000) return;
+    socket.lastScore = Date.now();
+    const ok = submitScore(socket.edition, msg.mode, msg.name, Number(msg.score), msg.wave);
+    send(socket, { type: 'score-ok', ok });
+  },
+  ranking(socket, msg) {
+    const mode = RANK_MODES.includes(msg.mode) ? msg.mode : 'survival';
+    send(socket, { type: 'ranking', mode, list: rankings[socket.edition][mode].slice(0, 20) });
+  },
 
   'list-rooms'(socket) {
     const list = [...rooms.values()].filter(r => r.edition === socket.edition && !r.quick && r.players.length < roomLimit(r) && r.players.some(isOpen))
@@ -192,7 +238,7 @@ const handlers = {
     const room = rooms.get(socket.roomCode);
     if (!room?.players.includes(socket)) return;
     const d = msg.data;
-    if (d && typeof d === 'object' && d.k === 'start' && socket === room.host) { room.playing = true; room.gameMode = d.mode === 'online-coop' ? 'coop' : 'duel'; }
+    if (d && typeof d === 'object' && d.k === 'start' && socket === room.host) { for (const m of room.players) m.ready = false; room.playing = true; room.gameMode = d.mode === 'online-coop' ? 'coop' : 'duel'; }
     if (d && typeof d === 'object' && d.k === 'lobby' && socket === room.host) room.playing = false;
     broadcast(room, { type: 'game-data', from: socket.playerId, data: d }, socket);
   },
@@ -200,7 +246,7 @@ const handlers = {
 
 const server = http.createServer((req, res) => {
   if (req.url === '/health') {
-    res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+    res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store', 'access-control-allow-origin': '*' });
     res.end(JSON.stringify({ ok: true, service: 'tanupio-matchmaking', waiting: queue.length, rooms: rooms.size,
       players: [...rooms.values()].reduce((n, r) => n + r.players.length, 0), maxRoomPlayers: MAX_ROOM_PLAYERS, editions: ['normal', 'infinity'] }));
     return;

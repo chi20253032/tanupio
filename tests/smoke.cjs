@@ -288,12 +288,22 @@ const snap = page => page.evaluate(() => window.__NEON_TEST__.snapshot());
     assert.equal(code.length, 6);
     for (const p of [b, c]) { await p.locator('#joinCode').fill(code); await p.locator('#joinRoom').click(); await p.locator('#roomView').waitFor({ state: 'visible' }); }
     await a.waitForFunction(() => document.querySelectorAll('#roster li').length === 3);
+    // 5.6: 準備完了・ロビーのスタンプ
+    await b.locator('#readyBtn').click();
+    await a.waitForFunction(() => document.querySelector('#roster').textContent.includes('準備OK'));
+    await b.locator('#roomStamps button', { hasText: 'よろしく！' }).click();
+    await a.waitForFunction(() => document.getElementById('netStatus').textContent.includes('よろしく！'));
     await a.locator('#startRoom').click();
     for (const p of [a, b, c]) await p.waitForFunction(() => window.__NEON_TEST__.snapshot().mode === 'online-coop' && window.__NEON_TEST__.snapshot().players.length === 3);
     await c.waitForFunction(() => window.__NEON_TEST__.snapshot().enemies > 0, null, { timeout: 8000 });
     const hostIds = (await snap(a)).players.map(p => p.id).sort();
     const guestIds = (await snap(c)).players.map(p => p.id).sort();
     assert.deepEqual(hostIds, guestIds);
+    // 5.6: ping表示・差分スナップショット・観戦
+    await a.waitForFunction(() => !document.getElementById('netHud').hidden && /ms|HOST/.test(document.getElementById('netHud').textContent));
+    await c.waitForFunction(() => { const g = window.__NEON_TEST__.game; return g.enemies.length > 0 && g.enemies.every(e => e.type && e.color); }, null, { timeout: 5000 });
+    const sp = await c.evaluate(() => { const g = window.__NEON_TEST__.game; const t1 = g.spectateTarget()?.id; g.nextSpectate(); return [t1, g.spectateTarget()?.id]; });
+    assert.ok(sp[0] && sp[1] && sp[0] !== sp[1], '観戦の切替');
     for (const p of [a, b, c]) assert.deepEqual(p.errors, [], 'オンラインでエラー');
     // オンライン協力：全員同じマップ
     const maps = await Promise.all([a, b, c].map(p => p.evaluate(() => window.__NEON_TEST__.game.map.id)));

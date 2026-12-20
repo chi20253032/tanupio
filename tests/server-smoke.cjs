@@ -136,6 +136,28 @@ function client(ed) {
   assert.equal((await q[1].next('game-data')).data.pad.length, big.length);
   for (const c of [ih, outsider, n1, ...q, ...imembers]) c.close();
 
+  // 5.6: 準備完了・スタンプ・pingの良い人へホスト引き継ぎ・ランキング
+  const r1 = await client(), r2 = await client(), r3 = await client();
+  r1.json({ type: 'create-room', playerName: 'R1' });
+  const rc = await r1.next('room-created');
+  for (const c of [r2, r3]) { c.json({ type: 'join-room', code: rc.code, playerName: 'RX' }); await c.next('room-joined'); }
+  r2.json({ type: 'ping', at: Date.now(), rtt: 300 }); r3.json({ type: 'ping', at: Date.now(), rtt: 40 });
+  await r2.next('pong'); await r3.next('pong');
+  r2.inbox.length = 0; r3.inbox.length = 0;
+  r2.json({ type: 'ready', ready: true });
+  let ro; do ro = await r3.next('room-roster'); while (!ro.players.some(p => p.ready));
+  assert.ok(ro.players.find(p => p.ready).name === 'RX');
+  r2.json({ type: 'stamp', i: 1 });
+  assert.equal((await r3.next('stamp')).text, 'ナイス！');
+  r1.json({ type: 'leave' });
+  assert.equal((await r2.next('room-host')).hostId, r3.welcome.playerId, 'pingの良い人がホストになる');
+  r1.json({ type: 'submit-score', mode: 'survival', name: 'TOP', score: 12345, wave: 9 });
+  assert.equal((await r1.next('score-ok')).ok, true);
+  r1.json({ type: 'ranking', mode: 'survival' });
+  const rk = await r1.next('ranking');
+  assert.equal(rk.list[0].name, 'TOP'); assert.equal(rk.list[0].wave, 9);
+  for (const c of [r1, r2, r3]) c.close();
+
   // 不正メッセージでも落ちない
   extra.send('not json');
   await new Promise(r => setTimeout(r, 200));

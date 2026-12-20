@@ -1,10 +1,10 @@
 // 画面遷移・HUD・オンラインロビー
-import { Game, MODE_NAMES, SAVE_MODES } from './game.js?v=5.5.0';
+import { Game, MODE_NAMES, SAVE_MODES } from './game.js?v=5.6.0';
 import { STAGES, UPGRADES, ENEMIES, SEASONS, activeSeason, nextSeason, jstMonthDay,
-  WEAPONS, SHIPS, MAPS, ACHIEVEMENTS, PERKS, DAILY_MODS, DAILY_GOAL, SPECIALS, INFINITY, STORE_PREFIX } from './data.js?v=5.5.0';
-import { setupInput } from './input.js?v=5.5.0';
-import { sfx, isSoundOn, setSound } from './audio.js?v=5.5.0';
-import { Net } from './net.js?v=5.5.0';
+  WEAPONS, SHIPS, MAPS, ACHIEVEMENTS, PERKS, DAILY_MODS, DAILY_GOAL, SPECIALS, INFINITY, STORE_PREFIX } from './data.js?v=5.6.0';
+import { setupInput } from './input.js?v=5.6.0';
+import { sfx, isSoundOn, setSound } from './audio.js?v=5.6.0';
+import { Net, warmServer } from './net.js?v=5.6.0';
 
 const $ = id => document.getElementById(id);
 const TEST = new URLSearchParams(location.search).has('test');
@@ -225,6 +225,7 @@ function showOver(r) {
   }
   if (r.mode === 'story' && r.win) store.set('story', Math.max(store.get('story', 0), r.stage + 1));
   awardRun(r);
+  submitRank(r);
   setTimeout(() => show('over'), 700);
 }
 
@@ -412,7 +413,7 @@ async function apply3D() {
     status.textContent = '3Dエンジンを読み込み中…';
     try {
       c3.hidden = false;
-      const { create3D } = await import('./render3d.js?v=5.5.0');
+      const { create3D } = await import('./render3d.js?v=5.6.0');
       // WebGPU が使えない場合は WebGL2 で再試行
       game.r3d = await create3D(c3).catch(() => create3D(c3, { forceWebGL: true }));
     } catch (e) {
@@ -536,7 +537,10 @@ function renderRoom() {
   if (!room) return;
   $('roomCode').textContent = room.code;
   $('roomMode').textContent = `${room.gameMode === 'coop' ? '協力' : '対戦'}（${room.players.length}/${room.max == null || room.max > 1e6 ? '∞' : room.max}人）`;
-  $('roster').innerHTML = room.players.map(p => `<li class="${p.away ? 'away' : ''}"><span>${escapeHtml(p.name)}${p.id === net.playerId ? '（あなた）' : ''}${p.away ? '（再接続待ち）' : ''}</span><span>${p.role === 'host' ? 'HOST' : ''}</span></li>`).join('');
+  $('roster').innerHTML = room.players.map(p => `<li class="${p.away ? 'away' : ''}"><span>${escapeHtml(p.name)}${p.id === net.playerId ? '（あなた）' : ''}${p.away ? '（再接続待ち）' : ''}${p.ready ? '<span class="ready">✔準備OK</span>' : ''}${p.rtt ? `<span class="rtt">${p.rtt}ms</span>` : ''}</span><span>${p.role === 'host' ? 'HOST' : ''}</span></li>`).join('');
+  const me = room.players.find(p => p.id === net.playerId);
+  $('readyBtn').textContent = me?.ready ? '準備OKを取り消す' : '準備完了';
+  $('readyBtn').hidden = !!room.playing;
   for (const i of document.querySelectorAll('input[name=groupMode]')) { i.checked = i.value === room.gameMode; i.disabled = !room.host; }
   $('modeHint').textContent = room.playing ? 'ゲーム進行中：開始されると途中参加します…' : room.host ? 'モードを選んで「ゲーム開始」' : 'ホストがモードを選んで開始するのを待っています…';
   $('startRoom').hidden = !room.host;
@@ -701,3 +705,57 @@ if (TEST) {
     hasNew3: () => ({ weapons: WEAPONS.length, ships: SHIPS.length, maps: MAPS.length, ach: ACHIEVEMENTS.length }),
   };
 }
+
+// ---------- 5.6: オンライン改善 ----------
+const STAMPS = ['よろしく！', 'ナイス！', 'ありがとう', 'たすけて！', 'いくぞ！', 'GG', 'ドンマイ', '準備OK'];
+// 1. サーバーを先に起こす
+let serverWarm = 'warming';
+warmServer().then(ms => { serverWarm = ms >= 0 ? 'ok' : 'fail'; if (!$('online').hidden && !room) status(ms >= 0 ? 'サーバー準備完了' : ''); });
+$('onlineBtn').addEventListener('click', () => { if (serverWarm === 'warming' && !net.connected) status('サーバー起動中…（初回は最大1分ほどかかります）'); });
+// 3. ping・接続状態
+setInterval(() => {
+  const el = $('netHud'), on = game.running && game.mode?.startsWith('online');
+  el.hidden = !on;
+  if (!on) { $('stampBar').hidden = true; $('spectate').hidden = true; return; }
+  const p = net.ping || 0;
+  const state = net.reconnecting ? ['bad', '再接続中…'] : p > 250 || (net.jitter || 0) > 120 ? ['bad', `不安定 ${p}ms`] : p > 120 ? ['mid', `${p}ms`] : ['good', `${p}ms`];
+  el.className = 'net-hud ' + state[0]; el.textContent = '📶 ' + state[1] + (game.isHost ? ' · HOST' : '');
+  $('stampBar').hidden = false;
+  // 10. 観戦
+  const me = game.local;
+  if (me && !me.alive) {
+    const t = game.spectateTarget();
+    $('spectate').hidden = !t; if (t) $('spectate').textContent = `👁 観戦中：${t.name || 'PLAYER'}（タップで切替）`;
+  } else $('spectate').hidden = true;
+}, 400);
+$('spectate').onclick = () => game.nextSpectate();
+// 6. スタンプ
+for (const bar of [$('stampBar'), $('roomStamps')]) STAMPS.forEach((t, i) => {
+  const b = document.createElement('button'); b.textContent = t; b.className = 'small';
+  b.onclick = () => { net.send({ type: 'stamp', i }); showStamp(myName(), t); };
+  bar.appendChild(b);
+});
+function showStamp(name, text) { if (game.running) showBanner(`${name}：${text}`); else status(`💬 ${name}：${text}`); }
+net.on('stamp', m => showStamp(m.name, m.text));
+// 6. 準備完了・招待リンク
+$('readyBtn').onclick = () => { const me = room?.players.find(p => p.id === net.playerId); net.send({ type: 'ready', ready: !me?.ready }); };
+$('copyInvite').onclick = async () => {
+  const u = new URL(location.href); u.search = ''; u.searchParams.set('room', room.code);
+  try { await navigator.clipboard.writeText(u.toString()); status('招待リンクをコピーしました'); } catch { status(`招待リンク：${u}`); }
+};
+{
+  const code = new URLSearchParams(location.search).get('room');
+  if (code) { show('online'); $('joinCode').value = code.toUpperCase().slice(0, 6); setTimeout(() => $('joinRoom').click(), 0); }
+}
+// 9. ランキング
+const RANK_MODES = ['survival', 'boss-rush', 'daily', 'inf-raid'];
+function submitRank(r) {
+  if (!RANK_MODES.includes(r.mode) || !(r.score > 0) || game.godMode) return;
+  const go = () => net.send({ type: 'submit-score', mode: r.mode, name: myName(), score: r.score, wave: r.wave || 0 });
+  if (net.ws?.readyState === 1) go(); else net.connect().then(go).catch(() => {});
+}
+$('rankBtn').onclick = async () => { try { await ensureNet(); net.send({ type: 'ranking', mode: $('rankMode').value }); } catch (e) { status(e.message); } };
+net.on('ranking', m => {
+  const fmt = v => v >= 1e6 ? v.toExponential(2) : Math.round(v).toLocaleString();
+  $('rankList').innerHTML = m.list.length ? m.list.map(e => `<li>${escapeHtml(e.name)} — ${fmt(e.score)}${e.wave ? `（WAVE ${e.wave}）` : ''}</li>`).join('') : '<li>まだ記録がありません</li>';
+});
