@@ -1,6 +1,6 @@
 // Three.js による 3D 描画（WebGPU 対応環境では WebGPU、それ以外は WebGL2）
 // ゲームロジックは 2D のまま。ワールド座標 (x, y) を 3D の (X, Z) 平面に写す。
-import { W, H, VIEW } from './data.js?v=4.0.0';
+import { W, H, VIEW } from './data.js?v=5.0.0';
 
 // ?three=URL で読み込み元を差し替え可能（検証用）
 const THREE_URL = new URLSearchParams(location.search).get('three') || 'https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.webgpu.js';
@@ -51,7 +51,7 @@ export async function create3D(canvas, opts = {}) {
     players: pool(shipGeo, new THREE.MeshBasicMaterial({ color: 0xffffff }), 16),
     enemies: pool(new THREE.IcosahedronGeometry(1, 0), new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.4 }), 400),
     bosses: pool(new THREE.OctahedronGeometry(1, 0), new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.2, metalness: 0.4 }), 4),
-    bullets: pool(new THREE.SphereGeometry(1, 8, 6), new THREE.MeshBasicMaterial({ color: 0xffffff }), 800),
+    bullets: pool(new THREE.SphereGeometry(1, 6, 4), new THREE.MeshBasicMaterial({ color: 0xffffff }), 6000),
     ebullets: pool(new THREE.SphereGeometry(1, 8, 6), new THREE.MeshBasicMaterial({ color: 0xff2a6d }), 800),
     gems: pool(new THREE.OctahedronGeometry(1, 0), new THREE.MeshBasicMaterial({ color: 0xffffff }), 600),
     parts: pool(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial({ color: 0xffffff }), 1000),
@@ -93,6 +93,10 @@ export async function create3D(canvas, opts = {}) {
       const m = new THREE.Mesh(new THREE.BoxGeometry(o.w, 60, o.h), obsMat);
       m.position.set(o.x + o.w / 2, 30, o.y + o.h / 2); terrain.add(m);
     }
+    for (const h of map.heal || []) {
+      const m = new THREE.Mesh(new THREE.CircleGeometry(h.r, 40), new THREE.MeshBasicMaterial({ color: 0x7cffb2, transparent: true, opacity: 0.25 }));
+      m.rotation.x = -Math.PI / 2; m.position.set(h.x, 1, h.y); terrain.add(m);
+    }
     for (const h of map.hazards) {
       const m = new THREE.Mesh(new THREE.CircleGeometry(h.r, 40), hazMat);
       m.rotation.x = -Math.PI / 2; m.position.set(h.x, 1, h.y); terrain.add(m);
@@ -116,8 +120,8 @@ export async function create3D(canvas, opts = {}) {
     }
     finish(pools.enemies, n); finish(pools.bosses, b);
     n = 0;
-    for (const s of game.bullets) put(pools.bullets, n++, s.x, 16, s.y, s.r * 1.2, 0, s.color);
-    finish(pools.bullets, Math.min(n, 800));
+    for (const s of game.bullets) { if (n >= 6000) break; put(pools.bullets, n++, s.x, 16, s.y, Math.min(s.r * 1.2, 30), 0, s.color); }
+    finish(pools.bullets, n);
     n = 0;
     for (const s of game.ebullets) put(pools.ebullets, n++, s.x, 16, s.y, s.r + 2);
     finish(pools.ebullets, Math.min(n, 800));

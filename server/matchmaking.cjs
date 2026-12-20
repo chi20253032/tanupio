@@ -8,6 +8,10 @@ const ALLOWED_ORIGIN = process.env.ALLOWED_ORIGIN || '*';
 const MAX_ROOM_PLAYERS = 10;
 const MAX_MESSAGE_BYTES = 64 * 1024;
 const MAX_MESSAGES_PER_SEC = 80;
+// インフィニティ版：人数無制限・大きなデータOK。サーバーを守る最低限の保護だけ残す
+const INF_MESSAGE_BYTES = 1024 * 1024;
+const INF_MESSAGES_PER_SEC = 600;
+const INF_QUICK_MAX = 1000;
 const ROOM_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 
 const RESUME_GRACE_MS = Number(process.env.RESUME_GRACE_MS || 30000); // 切断後に復帰できる猶予
@@ -21,15 +25,16 @@ const isOpen = s => s?.readyState === WebSocket.OPEN;
 
 function send(socket, value) {
   if (!isOpen(socket)) return;
-  if (socket.bufferedAmount > 1024 * 1024) { socket.close(1013, 'Slow consumer'); return; }
+  if (socket.bufferedAmount > (socket.edition === 'infinity' ? 16 : 1) * 1024 * 1024) { socket.close(1013, 'Slow consumer'); return; }
   const payload = JSON.stringify(value);
   socket.send(payload, { compress: payload.length > 1024 });
 }
 const broadcast = (room, value, except) => { for (const m of room.players) if (m !== except) send(m, value); };
 // グループ（ルーム）は対戦・協力とも最大10人。クイックマッチ対戦のみ1対1
-const roomLimit = room => (room.quick && room.gameMode === 'duel' ? 2 : MAX_ROOM_PLAYERS);
+const roomLimit = room => (room.edition === 'infinity' ? (room.quick ? room.size : Infinity) : room.quick && room.gameMode === 'duel' ? 2 : MAX_ROOM_PLAYERS);
+const limitOut = n => (Number.isFinite(n) ? n : null); // JSONでは無制限を null で表す
 const roster = room => room.players.map(m => ({ id: m.playerId, name: m.playerName, role: m === room.host ? 'host' : 'guest', away: !isOpen(m) }));
-const rosterMsg = room => ({ type: 'room-roster', players: roster(room), maxPlayers: roomLimit(room), gameMode: room.gameMode, playing: room.playing, hostId: room.host.playerId });
+const rosterMsg = room => ({ type: 'room-roster', players: roster(room), maxPlayers: limitOut(roomLimit(room)), gameMode: room.gameMode, playing: room.playing, hostId: room.host.playerId });
 
 function makeCode() {
   let code;
@@ -84,31 +89,39 @@ function dropped(socket) {
   socket.graceTimer = setTimeout(() => leaveRoom(socket), RESUME_GRACE_MS);
 }
 
+// 同じエディション・モード・人数で待っている人がそろったらマッチ
 function pair() {
-  for (let i = 0; i < queue.length; i++) {
-    for (let j = i + 1; j < queue.length; j++) {
-      const a = queue[i], b = queue[j];
-      if (a.gameMode !== b.gameMode) continue;
-      queue.splice(j, 1); queue.splice(i, 1);
-      if (!isOpen(a) || !isOpen(b)) return pair();
-      // クイックマッチも非公開ルームとして扱う（再接続・ホスト引き継ぎを共通化）
-      const code = makeCode();
-      const room = { code, name: 'QUICK MATCH', gameMode: a.gameMode, host: a, players: [a, b], quick: true, playing: true };
-      rooms.set(code, room);
-      a.roomCode = b.roomCode = code;
-      send(a, { type: 'matched', role: 'host', room: code, code, gameMode: a.gameMode, playerId: a.playerId, opponent: { id: b.playerId, name: b.playerName }, maxPlayers: 2 });
-      send(b, { type: 'matched', role: 'guest', room: code, code, gameMode: b.gameMode, playerId: b.playerId, opponent: { id: a.playerId, name: a.playerName }, maxPlayers: 2 });
-      return pair();
-    }
+  const groups = new Map();
+  for (const sock of queue) {
+    if (!isOpen(sock)) continue;
+    const key = `${sock.edition}|${sock.gameMode}|${sock.size}`;
+    let g = groups.get(key); if (!g) groups.set(key, g = []); g.push(sock);
+  }
+  for (const g of groups.values()) {
+    if (g.length < g[0].size) continue;
+    const members = g.slice(0, g[0].size);
+    for (const m of members) leaveQueue(m);
+    // クイックマッチも非公開ルームとして扱う（再接続・ホスト引き継ぎを共通化）
+    const code = makeCode();
+    const room = { code, name: 'QUICK MATCH', gameMode: members[0].gameMode, host: members[0], players: members, quick: true, playing: true,
+      edition: members[0].edition, size: members.length };
+    rooms.set(code, room);
+    const players = roster(room);
+    members.forEach((m, i) => {
+      m.roomCode = code;
+      const opp = members[i === 0 ? 1 : 0];
+      send(m, { type: 'matched', role: i === 0 ? 'host' : 'guest', room: code, code, gameMode: room.gameMode, playerId: m.playerId,
+        opponent: { id: opp.playerId, name: opp.playerName }, players, maxPlayers: members.length });
+    });
+    return pair();
   }
 }
-
 const handlers = {
   ping(socket, msg) { send(socket, { type: 'pong', at: Number(msg.at) || Date.now() }); },
 
   'list-rooms'(socket) {
-    const list = [...rooms.values()].filter(r => !r.quick && r.players.length < roomLimit(r) && r.players.some(isOpen))
-      .map(r => ({ code: r.code, name: r.name, gameMode: r.gameMode, players: r.players.length, maxPlayers: roomLimit(r), playing: r.playing }));
+    const list = [...rooms.values()].filter(r => r.edition === socket.edition && !r.quick && r.players.length < roomLimit(r) && r.players.some(isOpen))
+      .map(r => ({ code: r.code, name: r.name, gameMode: r.gameMode, players: r.players.length, maxPlayers: limitOut(roomLimit(r)), playing: r.playing }));
     send(socket, { type: 'room-list', rooms: list });
   },
 
@@ -117,10 +130,10 @@ const handlers = {
     if (busy(socket)) return send(socket, { type: 'room-error', message: 'グループを作成できません' });
     const code = makeCode();
     socket.playerName = cleanName(msg.playerName, 'HOST');
-    const room = { code, name: cleanName(msg.name, 'NEON ARENA GROUP').slice(0, 40), gameMode: modeOf(msg.gameMode), host: socket, players: [socket], quick: false, playing: false };
+    const room = { code, name: cleanName(msg.name, 'NEON ARENA GROUP').slice(0, 40), gameMode: modeOf(msg.gameMode), host: socket, players: [socket], quick: false, playing: false, edition: socket.edition };
     rooms.set(code, room);
     socket.roomCode = code;
-    send(socket, { type: 'room-created', code, gameMode: room.gameMode, playerId: socket.playerId, players: roster(room), maxPlayers: roomLimit(room) });
+    send(socket, { type: 'room-created', code, gameMode: room.gameMode, playerId: socket.playerId, players: roster(room), maxPlayers: limitOut(roomLimit(room)) });
   },
 
   // 参加（ゲーム中でも途中参加できる）
@@ -128,13 +141,13 @@ const handlers = {
     const code = typeof msg.code === 'string' ? msg.code.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6) : '';
     const room = rooms.get(code);
     if (busy(socket)) return send(socket, { type: 'room-error', message: 'すでに参加しています' });
-    if (!room || room.quick || !room.players.some(isOpen)) return send(socket, { type: 'room-error', message: 'グループが見つかりません' });
+    if (!room || room.quick || room.edition !== socket.edition || !room.players.some(isOpen)) return send(socket, { type: 'room-error', message: 'グループが見つかりません' });
     if (room.players.length >= roomLimit(room)) return send(socket, { type: 'room-error', message: `グループが満員です（最大${roomLimit(room)}人）` });
     socket.playerName = cleanName(msg.playerName, 'PLAYER');
     socket.roomCode = code;
     room.players.push(socket);
-    send(socket, { type: 'room-joined', code, gameMode: room.gameMode, playing: room.playing, playerId: socket.playerId, players: roster(room), maxPlayers: roomLimit(room) });
-    broadcast(room, { type: 'room-player-joined', player: roster(room).at(-1), players: roster(room), maxPlayers: roomLimit(room), playing: room.playing }, socket);
+    send(socket, { type: 'room-joined', code, gameMode: room.gameMode, playing: room.playing, playerId: socket.playerId, players: roster(room), maxPlayers: limitOut(roomLimit(room)) });
+    broadcast(room, { type: 'room-player-joined', player: roster(room).at(-1), players: roster(room), maxPlayers: limitOut(roomLimit(room)), playing: room.playing }, socket);
   },
 
   // ホストがモードを選ぶ
@@ -148,7 +161,7 @@ const handlers = {
   // 再接続：同じ playerId と token で、猶予中のスロットへ戻る
   resume(socket, msg) {
     const room = rooms.get(typeof msg.code === 'string' ? msg.code : '');
-    const old = room?.players.find(m => m.playerId === msg.playerId && m.token === msg.token && m !== socket);
+    const old = room?.edition === socket.edition ? room.players.find(m => m.playerId === msg.playerId && m.token === msg.token && m !== socket) : null;
     if (!room || !old || busy(socket)) return send(socket, { type: 'resume-failed' });
     clearTimeout(old.graceTimer);
     old.roomCode = null; old.resumed = true;
@@ -165,6 +178,8 @@ const handlers = {
     if (busy(socket)) return send(socket, { type: 'error', message: 'Already queued or in a match' });
     socket.gameMode = modeOf(msg.gameMode);
     socket.playerName = cleanName(msg.playerName, 'PLAYER');
+    const size = Math.floor(Number(msg.size)) || 2;
+    socket.size = socket.edition === 'infinity' ? Math.min(INF_QUICK_MAX, Math.max(2, size)) : 2;
     queue.push(socket);
     send(socket, { type: 'queued', position: queue.length });
     pair();
@@ -187,18 +202,19 @@ const server = http.createServer((req, res) => {
   if (req.url === '/health') {
     res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
     res.end(JSON.stringify({ ok: true, service: 'tanupio-matchmaking', waiting: queue.length, rooms: rooms.size,
-      players: [...rooms.values()].reduce((n, r) => n + r.players.length, 0), maxRoomPlayers: MAX_ROOM_PLAYERS }));
+      players: [...rooms.values()].reduce((n, r) => n + r.players.length, 0), maxRoomPlayers: MAX_ROOM_PLAYERS, editions: ['normal', 'infinity'] }));
     return;
   }
   res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' });
   res.end('TANUPIO matchmaking service');
 });
 
-const wss = new WebSocketServer({ server, maxPayload: MAX_MESSAGE_BYTES,
+const wss = new WebSocketServer({ server, maxPayload: INF_MESSAGE_BYTES,
   perMessageDeflate: { threshold: 1024, serverNoContextTakeover: true, clientNoContextTakeover: true } });
 
 wss.on('connection', (socket, req) => {
   if (ALLOWED_ORIGIN !== '*' && req.headers.origin !== ALLOWED_ORIGIN) { socket.close(1008, 'Origin not allowed'); return; }
+  socket.edition = /[?&]ed=infinity\b/.test(req.url || '') ? 'infinity' : 'normal';
   socket.playerId = crypto.randomUUID();
   socket.playerName = 'PLAYER';
   socket.token = crypto.randomBytes(16).toString('hex');
@@ -209,7 +225,9 @@ wss.on('connection', (socket, req) => {
   socket.on('message', raw => {
     const now = Date.now();
     if (now - socket.rate.start >= 1000) socket.rate = { start: now, count: 0 };
-    if (++socket.rate.count > MAX_MESSAGES_PER_SEC) { socket.close(1008, 'Rate limit'); return; }
+    const inf = socket.edition === 'infinity';
+    if (++socket.rate.count > (inf ? INF_MESSAGES_PER_SEC : MAX_MESSAGES_PER_SEC)) { socket.close(1008, 'Rate limit'); return; }
+    if (!inf && raw.length > MAX_MESSAGE_BYTES) { socket.close(1009, 'Too large'); return; }
     let msg;
     try { msg = JSON.parse(raw.toString()); } catch { socket.close(1003, 'Invalid JSON'); return; }
     if (msg && typeof msg.type === 'string' && Object.hasOwn(handlers, msg.type)) handlers[msg.type](socket, msg);

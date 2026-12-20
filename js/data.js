@@ -1,3 +1,8 @@
+// エディション：通常版と、全商品無料・制限なしの「インフィニティ」版。データもオンラインも完全に別
+export const EDITION = (typeof document !== 'undefined' && document.documentElement?.dataset.edition === 'infinity') ? 'infinity' : 'normal';
+export const INFINITY = EDITION === 'infinity';
+export const STORE_PREFIX = INFINITY ? 'neonx.' : 'neon.';
+
 // ゲームデータ定義（敵・強化・ストーリー）
 // アリーナの大きさ（縦画面のオフラインプレイでは縦長に切り替える）
 export let W = 2800;
@@ -33,6 +38,8 @@ export const WEAPONS = [
     mod: st => { st.rate *= 0.42; st.dmg *= 2.1; st.bspeed *= 0.55; } },
   { id: 'rail',    name: 'レールガン',   cost: 750, kind: 3, life: 0.4, desc: '一直線に全てを貫く超高威力弾',
     mod: st => { st.rate *= 0.33; st.dmg *= 3.6; st.bspeed = 3200; st.pierce += 99; st.bsize *= 1.3; } },
+  { id: 'omegacannon', name: 'オメガキャノン', cost: 4000, kind: 3, life: 1.2, best: true, desc: '【最強】誘導・貫通・爆風・壁抜けの超高速連射弾',
+    mod: st => { st.rate *= 1.8; st.dmg *= 1.6; st.bspeed = 1800; st.pierce += 99; st.homing += 4; st.aoe += 60; st.bsize *= 1.2; } },
 ];
 
 // ---------- 3.0: 機体 ----------
@@ -45,6 +52,9 @@ export const SHIPS = [
     stats: 'HP 160 / 速度 ★★ / 攻撃 +10%', mod: p => { p.maxHp = p.hp = 160; p.st.speed *= 0.82; p.st.dmg *= 1.1; p.shield = 1; p.r = 19; } },
   { id: 'phantom',  name: 'ファントム',   cost: 600, color: '#c77dff', shape: 'star', desc: '無敵時間とノヴァに優れる',
     stats: 'HP 90 / 会心 +10% / ノヴァ短縮', mod: p => { p.maxHp = p.hp = 90; p.st.speed *= 1.1; p.st.phase += 0.5; p.st.novaCd *= 0.7; p.st.crit += 0.1; } },
+  { id: 'omega',    name: 'OMEGA',        cost: 3000, color: '#ffffff', shape: 'star', best: true, desc: '【最強】全性能が最高クラスの究極機',
+    stats: 'HP 250 / 速度 +30% / シールド2 / 会心 +20% / ノヴァ半減',
+    mod: p => { p.maxHp = p.hp = 250; p.st.speed *= 1.3; p.shield = 2; p.st.crit += 0.2; p.st.novaCd *= 0.5; p.st.dashCd *= 0.6; p.st.dmg *= 1.2; } },
 ];
 
 // ---------- 3.0: マップ ----------
@@ -68,8 +78,12 @@ export const MAPS = [
   { id: 'rift',     name: 'VOID RIFT',     cost: 500, desc: '触れるとHPが削れる虚無の裂け目',
     obstacles: [{ x: 1300, y: 250, w: 200, h: 60 }, { x: 1300, y: 1490, w: 200, h: 60 }, { x: 250, y: 870, w: 60, h: 60 }, { x: 2490, y: 870, w: 60, h: 60 }],
     hazards: [{ x: 700, y: 500, r: 170 }, { x: 2100, y: 500, r: 170 }, { x: 700, y: 1300, r: 170 }, { x: 2100, y: 1300, r: 170 }] },
+  { id: 'sanctum',  name: 'NEON SANCTUM',  cost: 2000, best: true, desc: '【最強】回復エリアと盾の壁があり、敵が遅くなる聖域',
+    obstacles: [{ x: 1150, y: 600, w: 120, h: 30 }, { x: 1530, y: 600, w: 120, h: 30 }, { x: 1150, y: 1170, w: 120, h: 30 }, { x: 1530, y: 1170, w: 120, h: 30 }],
+    hazards: [], heal: [{ x: 1400, y: 900, r: 190 }], enemySlow: 0.8 },
 ];
 export const mapById = id => MAPS.find(m => m.id === id) || MAPS[0];
+for (const m of MAPS) { m.heal ||= []; m.enemySlow ||= 1; }
 
 // ---------- 3.0: 実績 ----------
 // check(r, prof): r は今回の結果、prof は累計プロフィール
@@ -98,7 +112,16 @@ export const PERKS = [
   { id: 'dmg',  name: '火器管制',     desc: '攻撃力 +6%',          max: Infinity, cost: lv => 120 + lv * 100 },
   { id: 'xp',   name: '学習AI',       desc: '獲得経験値 +10%',     max: Infinity, cost: lv => 100 + lv * 75 },
   { id: 'coin', name: 'スポンサー',   desc: '獲得コイン +15%',     max: Infinity, cost: lv => 150 + lv * 120 },
+  { id: 'omega', name: 'オメガコア【最強】', desc: 'HP +20・攻撃 +8%・連射 +5%・経験値 +10%・コイン +10%', max: Infinity, cost: lv => 500 + lv * 300 },
   { id: 'nova', name: 'ノヴァ炉心',   desc: 'ノヴァ再使用 -8%（乗算）',     max: Infinity, cost: lv => 150 + lv * 100 },
+];
+
+// ---------- 5.0: スペシャル商品 ----------
+export const MAXTUNE_LEVEL = 100;
+export const SPECIALS = [
+  { id: 'maxtune',   name: 'マキシマムチューン', cost: 20000, desc: '全ての強化をレベル100にした状態でゲーム開始（格納庫でON/OFF）' },
+  { id: 'omegapack', name: 'オメガパック',       cost: 18000, desc: 'OMEGA・オメガキャノン・NEON SANCTUM・マキシマムチューン・オメガコアLv10 のセット（約40%お得）',
+    items: ['omega', 'omegacannon', 'sanctum', 'maxtune'], perks: { omega: 10 } },
 ];
 
 // ---------- 3.0: デイリーチャレンジ ----------

@@ -174,3 +174,7 @@ select { font: inherit; color: var(--text); background: rgba(0,0,0,.4); border: 
 
 .sub-h { font-size: 14px; margin: 14px 0 6px; opacity: .8; }
 .roster .away { opacity: .45; }
+
+.edition-link { text-decoration: none; color: #ffe66d; }
+html[data-edition="infinity"] h1 span { color: #ffe66d; text-shadow: 0 0 18px #ffb703; }
+html[data-edition="infinity"] .title-panel { border-color: #ffe66d; box-shadow: 0 0 30px rgba(255,230,109,.25); }
