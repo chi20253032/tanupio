@@ -1,8 +1,8 @@
 // ゲーム本体：シミュレーションと描画
 import { W, H, VIEW, SEASONS, RUSH_BOSSES, ENEMIES, UPGRADES, STAGES, HIDDEN_BOSS, PLAYER_COLORS,
-  WEAPONS, SHIPS, mapById, NEW_BOSSES, DAILY_GOAL, MAXTUNE_LEVEL, INFINITY } from './data.js?v=5.3.1';
-import { sfx } from './audio.js?v=5.3.1';
-import { aiControl } from './ai.js?v=5.3.1';
+  WEAPONS, SHIPS, mapById, NEW_BOSSES, DAILY_GOAL, MAXTUNE_LEVEL, INF_VALUE, INFINITY } from './data.js?v=5.4.0';
+import { sfx } from './audio.js?v=5.4.0';
+import { aiControl } from './ai.js?v=5.4.0';
 
 const rand = (a, b) => a + Math.random() * (b - a);
 const pick = arr => arr[Math.floor(Math.random() * arr.length)];
@@ -58,12 +58,20 @@ function applyLoadout(p, lo = {}) {
   if (pk.nova) p.st.novaCd *= 0.92 ** pk.nova; // 上限なしでも0にならないよう乗算
   if (pk.omega) { p.maxHp += 20 * pk.omega; p.hp = p.maxHp; p.st.dmg *= 1.08 ** pk.omega; p.st.rate *= 1.05 ** pk.omega; }
   // マキシマムチューン：全強化をレベル100で開始（1回で効果最大のものは1回）
+  if (lo.infTune) lo.maxTune = true;
   if (lo.maxTune) for (const up of UPGRADES) {
     const n = up.max ? Math.min(up.max, MAXTUNE_LEVEL) : MAXTUNE_LEVEL;
     for (let k = 0; k < n; k++) up.apply(p);
     p.ups[up.id] = n;
   }
   if (lo.maxTune) p.autoOffered = true;
+  // ∞チューン：全強化・全パワーアップを実質無限に
+  if (lo.infTune) {
+    const st = p.st, I = INF_VALUE;
+    p.maxHp = p.hp = I; st.dmg = I; st.regen = I; st.armor = I; st.dodge = 1; st.crit = 1;
+    st.novaCd = 0.3; st.dashCd = 0.15; st.leech = 1; st.thorns = I; p.revives = 999;
+    st.pierce = 1e9; st.execute = 1; st.novaHeal = I; p.shield = 999; p.infTune = true;
+  }
   if (lo.glass) { p.maxHp = p.hp = 50; p.st.dmg *= 2; }
 }
 const randomLoadout = () => ({ ship: pick(SHIPS).id, weapon: pick(WEAPONS).id });
@@ -116,7 +124,7 @@ export class Game {
     const lo = { ...(opts.loadout || {}), useShipColor: !mode.startsWith('online') };
     // 通常版の対戦は公平に：永続強化・最強アイテム・マキシマムチューンは無効（インフィニティは制限なし）
     if (DUEL_MODES.has(mode) && !INFINITY) {
-      lo.perks = {}; lo.maxTune = false;
+      lo.perks = {}; lo.maxTune = false; lo.infTune = false;
       if (SHIPS.find(x => x.id === lo.ship)?.best) lo.ship = 'vanguard';
       if (WEAPONS.find(x => x.id === lo.weapon)?.best) lo.weapon = 'blaster';
     }
@@ -1272,7 +1280,7 @@ export class Game {
     } else if (msg.k === 'vs' && p && p.ctrl === 'remote' && Array.isArray(msg.v)) {
       for (const V of msg.v) if (Array.isArray(V) && V.length >= 15) this.spawnVolley(V, p, false);
     } else if (msg.k === 'hit' && this.isHost && this.mode === 'online-coop' && Array.isArray(msg.h)) {
-      for (const [id, dmg] of msg.h) { const e = this.enemies.find(x => x.id === id); if (e && dmg > 0 && dmg < 1e5) this.damageEnemy(e, dmg, msg.id, false, true); }
+      for (const [id, dmg] of msg.h) { const e = this.enemies.find(x => x.id === id); if (e && dmg > 0 && (INFINITY ? dmg <= 1e300 : dmg < 1e5)) this.damageEnemy(e, dmg, msg.id, false, true); }
     } else if (msg.k === 'nova' && p && p.ctrl === 'remote') {
       this.rings.push({ x: msg.x, y: msg.y, r: 10, max: 260, color: p.color, life: 0.45 });
       this.applyNova(p.id, msg.x, msg.y, msg.d);
