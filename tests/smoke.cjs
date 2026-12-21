@@ -161,7 +161,7 @@ const snap = page => page.evaluate(() => window.__NEON_TEST__.snapshot());
 
     // ストーリーの物語表示
     await page.locator('#story').click();
-    assert.equal(await page.locator('#storyRoute span').count(), 8);
+    assert.equal(await page.locator('#storyRoute span').count(), 13);
     await page.locator('#stageList button').first().hover();
     assert.match(await page.locator('#stageLore').textContent(), /避難信号/);
     await page.locator('.back:visible').first().click();
@@ -187,7 +187,7 @@ const snap = page => page.evaluate(() => window.__NEON_TEST__.snapshot());
 
     // --- ストーリー ---
     await page.locator('#story').click();
-    assert.equal(await page.locator('#stageList button').count(), 8);
+    assert.equal(await page.locator('#stageList button').count(), 13);
     await page.locator('#stageList button').nth(7).click();
     s = await snap(page);
     assert.equal(s.mode, 'story');
@@ -363,7 +363,7 @@ const snap = page => page.evaluate(() => window.__NEON_TEST__.snapshot());
     assert.deepEqual(prof.sel, { ship: 'titan', weapon: 'missile', map: 'rift', maxTune: false });
     assert.equal(prof.perks.hp, 1);
     await page.locator('#hangar .tab[data-tab="ach"]').click();
-    assert.equal(await page.locator('#hangarList .shop-item').count(), 17);
+    assert.equal(await page.locator('#hangarList .shop-item').count(), 23);
     await page.locator('.back:visible').click();
     await page.locator('#survival').click();
     await page.locator('#hud').waitFor({ state: 'visible' });

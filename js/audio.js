@@ -1,4 +1,4 @@
-import { STORE_PREFIX } from './data.js?v=5.6.0';
+import { STORE_PREFIX } from './data.js?v=6.0.0';
 // Web Audio で合成する効果音（外部ファイル不要）
 let ctx = null;
 let enabled = true;
@@ -17,6 +17,8 @@ const SOUNDS = {
   eshot:   { type: 'square',   f: [300, 200],  d: 0.07, v: 0.03 },
   win:     { type: 'triangle', f: [523, 1046], d: 0.8,  v: 0.14 },
   lose:    { type: 'sawtooth', f: [300, 40],   d: 1.0,  v: 0.14 },
+  skill:   { type: 'sawtooth', f: [220, 1400], d: 0.35, v: 0.1 },
+  evolve:  { type: 'triangle', f: [330, 1760], d: 0.9,  v: 0.15 },
   click:   { type: 'sine',     f: [660, 880],  d: 0.05, v: 0.05 },
 };
 
@@ -44,6 +46,11 @@ export function sfx(name) {
     osc.start(t);
     osc.stop(t + s.d + 0.02);
   } catch {}
+}
+
+export function audioCtx() {
+  try { ctx ||= new (window.AudioContext || window.webkitAudioContext)(); if (ctx.state === 'suspended') ctx.resume(); } catch {}
+  return ctx;
 }
 
 export const isSoundOn = () => enabled;

@@ -1,10 +1,10 @@
 // 自律AI：脅威評価・距離管理・弾回避・スキル判断
-import { W, H } from './data.js?v=5.6.0';
+import { W, H } from './data.js?v=6.0.0';
 
 export function aiControl(game, p, dt) {
   const duel = !game.hasEnemies;
-  const foes = duel ? game.players.filter(o => o !== p && o.alive) : game.enemies;
-  const hostileBullets = duel ? game.bullets.filter(b => b.owner !== p.id) : game.ebullets;
+  const foes = duel ? game.foesOf(p) : game.enemies;
+  const hostileBullets = duel ? game.bullets.filter(b => { const o = game.players.find(q => q.id === b.owner); return !o || !game.sameSide(o, p); }) : game.ebullets;
 
   // 目標選択：近さ・ボス・狙撃型を優先
   let target = null, bestScore = Infinity;
@@ -96,5 +96,6 @@ export function aiControl(game, p, dt) {
     ax = target.x + tvx * lt; ay = target.y + tvy * lt;
     fire = d < 900;
   }
-  return { mx, my, ax, ay, fire, dash, nova };
+  const skill = !!target && p.skillCd <= 0 && Math.hypot(target.x - p.x, target.y - p.y) < 480 && Math.random() < dt * 1.5;
+  return { mx, my, ax, ay, fire, dash, nova, skill };
 }

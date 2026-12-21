@@ -16,11 +16,15 @@ const ROOM_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 
 const RESUME_GRACE_MS = Number(process.env.RESUME_GRACE_MS || 60000); // 切断後に復帰できる猶予
 
+const BYE_GRACE_MS = 25000; // ページを閉じた・再読み込みしたときの猶予
+
 const queue = [];          // クイックマッチ待機
 const rooms = new Map();   // code -> { code, name, gameMode, host, players[], quick, playing }
 
 const cleanName = (v, d) => (typeof v === 'string' && v.trim() ? v.trim().slice(0, 24) : d);
-const modeOf = v => (v === 'coop' ? 'coop' : 'duel');
+const modeOf = v => (v === 'coop' || v === 'team' ? v : 'duel');
+// チーム戦：少ない方のチームへ自動で入る
+const nextTeam = room => (room.players.filter(m => m.team === 0).length > room.players.filter(m => m.team === 1).length ? 1 : 0);
 const isOpen = s => s?.readyState === WebSocket.OPEN;
 
 function send(socket, value) {
@@ -33,12 +37,12 @@ const broadcast = (room, value, except) => { for (const m of room.players) if (m
 // グループ（ルーム）は対戦・協力とも最大10人。クイックマッチ対戦のみ1対1
 const roomLimit = room => (room.edition === 'infinity' ? (room.quick ? room.size : Infinity) : room.quick && room.gameMode === 'duel' ? 2 : MAX_ROOM_PLAYERS);
 const limitOut = n => (Number.isFinite(n) ? n : null); // JSONでは無制限を null で表す
-const roster = room => room.players.map(m => ({ id: m.playerId, name: m.playerName, role: m === room.host ? 'host' : 'guest', away: !isOpen(m), ready: !!m.ready, rtt: m.rtt || 0 }));
+const roster = room => room.players.map(m => ({ id: m.playerId, name: m.playerName, role: m === room.host ? 'host' : 'guest', away: !isOpen(m), ready: !!m.ready, team: m.team || 0, rtt: m.rtt || 0 }));
 // ホスト引き継ぎは ping が一番良い人へ
 const bestHost = list => list.reduce((a, b) => ((b.rtt || 9999) < (a.rtt || 9999) ? b : a));
 const STAMPS = ['よろしく！', 'ナイス！', 'ありがとう', 'たすけて！', 'いくぞ！', 'GG', 'ドンマイ', '準備OK'];
-// ランキング（サーバーのメモリに保存。再起動でリセット）
-const RANK_MODES = ['survival', 'boss-rush', 'inf-raid', 'daily'];
+// ランキング。環境変数があれば Upstash Redis（無料枠あり）に保存し、なければメモリだけ（再起動でリセット）
+const RANK_MODES = ['survival', 'boss-rush', 'inf-raid', 'daily', 'rogue', 'inf-tower'];
 const rankings = { normal: {}, infinity: {} };
 for (const ed of Object.keys(rankings)) for (const m of RANK_MODES) rankings[ed][m] = [];
 function submitScore(ed, mode, name, score, wave) {
@@ -46,8 +50,54 @@ function submitScore(ed, mode, name, score, wave) {
   if (!list || !(score > 0) || !isFinite(score)) return false;
   list.push({ name: cleanName(name, 'PLAYER'), score: Math.min(score, 1e300), wave: Math.max(0, Math.floor(wave) || 0), at: Date.now() });
   list.sort((a, b) => b.score - a.score); list.length = Math.min(list.length, 50);
+  saveRank(ed, mode);
   return true;
 }
+const REDIS_URL = process.env.UPSTASH_REDIS_REST_URL, REDIS_TOKEN = process.env.UPSTASH_REDIS_REST_TOKEN;
+const rankKey = (ed, mode) => `tanupio:rank:${ed}:${mode}`;
+let rankReady = !(REDIS_URL && REDIS_TOKEN); // 読み込みが終わるまで書き込まない（保存済みの記録を空で消さないため）
+const dirty = new Set();
+let saveTimer = null;
+async function redis(...cmd) {
+  const r = await fetch(REDIS_URL, { method: 'POST', headers: { authorization: `Bearer ${REDIS_TOKEN}`, 'content-type': 'application/json' }, body: JSON.stringify(cmd), signal: AbortSignal.timeout(8000) });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok || d.error) throw new Error(`redis ${r.status}`);
+  return d.result;
+}
+function saveRank(ed, mode) {
+  if (!REDIS_URL || !REDIS_TOKEN) return;
+  dirty.add(`${ed}|${mode}`);
+  if (rankReady) saveTimer ||= setTimeout(flushRank, 2000);
+}
+async function flushRank() {
+  saveTimer = null;
+  for (const k of [...dirty]) {
+    const [ed, mode] = k.split('|');
+    dirty.delete(k);
+    try { await redis('SET', rankKey(ed, mode), JSON.stringify(rankings[ed][mode])); }
+    catch (e) { dirty.add(k); process.stdout.write(`ranking save failed: ${e.message}\n`); saveTimer ||= setTimeout(flushRank, 30000); }
+  }
+}
+async function loadRank(tries = 0) {
+  try {
+    const keys = Object.keys(rankings).flatMap(ed => RANK_MODES.map(m => [ed, m]));
+    const got = await redis('MGET', ...keys.map(k => rankKey(...k)));
+    keys.forEach(([ed, m], i) => {
+      let old = []; try { old = JSON.parse(got[i]) || []; } catch {}
+      if (!Array.isArray(old)) return;
+      // 読み込み中に届いた記録と合わせる
+      const list = rankings[ed][m]; list.push(...old.filter(e => e && e.score > 0));
+      list.sort((a, b) => b.score - a.score); list.length = Math.min(list.length, 50);
+    });
+    rankReady = true;
+    if (dirty.size) saveTimer ||= setTimeout(flushRank, 500);
+    process.stdout.write('ranking loaded from redis\n');
+  } catch (e) {
+    process.stdout.write(`ranking load failed: ${e.message}\n`);
+    setTimeout(() => loadRank(tries + 1), Math.min(60000, 2000 * 2 ** tries));
+  }
+}
+if (!rankReady) loadRank();
 const rosterMsg = room => ({ type: 'room-roster', players: roster(room), maxPlayers: limitOut(roomLimit(room)), gameMode: room.gameMode, playing: room.playing, hostId: room.host.playerId });
 
 function makeCode() {
@@ -92,15 +142,17 @@ function dropped(socket) {
   leaveQueue(socket);
   const room = rooms.get(socket.roomCode);
   if (!room) return;
-  if (!room.players.some(isOpen)) { leaveRoom(socket); return; }
+  const live = room.players.some(isOpen);
+  // 誰も残っていなくても、ゲーム中なら少し待つ（1人で遊んでいて再読み込みした場合）
+  if (!live && !room.playing) { leaveRoom(socket); return; }
   // ホストが切れたら待たずに引き継ぐ（敵の進行を止めない）。戻ってきたらゲストとして復帰
-  if (room.host === socket) {
+  if (live && room.host === socket) {
     room.host = bestHost(room.players.filter(isOpen));
     broadcast(room, { type: 'room-host', hostId: room.host.playerId });
   }
   broadcast(room, { type: 'room-player-away', playerId: socket.playerId });
   broadcast(room, rosterMsg(room));
-  socket.graceTimer = setTimeout(() => leaveRoom(socket), RESUME_GRACE_MS);
+  socket.graceTimer = setTimeout(() => leaveRoom(socket), socket.bye ? Math.min(BYE_GRACE_MS, RESUME_GRACE_MS) : RESUME_GRACE_MS);
 }
 
 // 同じエディション・モード・人数で待っている人がそろったらマッチ
@@ -132,6 +184,7 @@ function pair() {
 }
 const handlers = {
   ping(socket, msg) {
+    socket.bye = false;
     const r = Number(msg.rtt); if (r > 0 && r < 60000) socket.rtt = Math.round(r);
     send(socket, { type: 'pong', at: Number(msg.at) || Date.now() });
   },
@@ -143,6 +196,17 @@ const handlers = {
     socket.ready = !!msg.ready;
     broadcast(room, rosterMsg(room));
   },
+
+  // チームを選ぶ（自分だけ）
+  'set-team'(socket, msg) {
+    const room = rooms.get(socket.roomCode);
+    if (!room || room.playing) return;
+    socket.team = msg.team === 1 ? 1 : 0;
+    broadcast(room, rosterMsg(room));
+  },
+
+  // ページを閉じる直前の合図：再読み込みかもしれないので短い猶予だけ残す
+  bye(socket) { socket.bye = true; },
 
   // 定型スタンプ
   stamp(socket, msg) {
@@ -177,6 +241,7 @@ const handlers = {
     const code = makeCode();
     socket.playerName = cleanName(msg.playerName, 'HOST');
     const room = { code, name: cleanName(msg.name, 'NEON ARENA GROUP').slice(0, 40), gameMode: modeOf(msg.gameMode), host: socket, players: [socket], quick: false, playing: false, edition: socket.edition };
+    socket.team = 0;
     rooms.set(code, room);
     socket.roomCode = code;
     send(socket, { type: 'room-created', code, gameMode: room.gameMode, playerId: socket.playerId, players: roster(room), maxPlayers: limitOut(roomLimit(room)) });
@@ -191,6 +256,7 @@ const handlers = {
     if (room.players.length >= roomLimit(room)) return send(socket, { type: 'room-error', message: `グループが満員です（最大${roomLimit(room)}人）` });
     socket.playerName = cleanName(msg.playerName, 'PLAYER');
     socket.roomCode = code;
+    socket.team = nextTeam(room);
     room.players.push(socket);
     send(socket, { type: 'room-joined', code, gameMode: room.gameMode, playing: room.playing, playerId: socket.playerId, players: roster(room), maxPlayers: limitOut(roomLimit(room)) });
     broadcast(room, { type: 'room-player-joined', player: roster(room).at(-1), players: roster(room), maxPlayers: limitOut(roomLimit(room)), playing: room.playing }, socket);
@@ -212,9 +278,9 @@ const handlers = {
     clearTimeout(old.graceTimer);
     old.roomCode = null; old.resumed = true;
     if (isOpen(old)) old.close(4000, 'Resumed elsewhere');
-    socket.playerId = old.playerId; socket.token = old.token; socket.playerName = old.playerName; socket.roomCode = room.code;
+    socket.playerId = old.playerId; socket.token = old.token; socket.playerName = old.playerName; socket.team = old.team; socket.rtt = old.rtt; socket.roomCode = room.code;
     room.players[room.players.indexOf(old)] = socket;
-    if (room.host === old) room.host = socket;
+    if (room.host === old || !isOpen(room.host)) room.host = socket;
     send(socket, { type: 'resumed', code: room.code, playerId: socket.playerId, ...rosterMsg(room), type: 'resumed' });
     broadcast(room, { type: 'room-player-back', playerId: socket.playerId }, socket);
     broadcast(room, rosterMsg(room), socket);
@@ -238,7 +304,7 @@ const handlers = {
     const room = rooms.get(socket.roomCode);
     if (!room?.players.includes(socket)) return;
     const d = msg.data;
-    if (d && typeof d === 'object' && d.k === 'start' && socket === room.host) { for (const m of room.players) m.ready = false; room.playing = true; room.gameMode = d.mode === 'online-coop' ? 'coop' : 'duel'; }
+    if (d && typeof d === 'object' && d.k === 'start' && socket === room.host) { for (const m of room.players) m.ready = false; room.playing = true; room.gameMode = d.mode === 'online-coop' ? 'coop' : d.teams ? 'team' : 'duel'; }
     if (d && typeof d === 'object' && d.k === 'lobby' && socket === room.host) room.playing = false;
     broadcast(room, { type: 'game-data', from: socket.playerId, data: d }, socket);
   },
@@ -248,7 +314,7 @@ const server = http.createServer((req, res) => {
   if (req.url === '/health') {
     res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store', 'access-control-allow-origin': '*' });
     res.end(JSON.stringify({ ok: true, service: 'tanupio-matchmaking', waiting: queue.length, rooms: rooms.size,
-      players: [...rooms.values()].reduce((n, r) => n + r.players.length, 0), maxRoomPlayers: MAX_ROOM_PLAYERS, editions: ['normal', 'infinity'] }));
+      players: [...rooms.values()].reduce((n, r) => n + r.players.length, 0), maxRoomPlayers: MAX_ROOM_PLAYERS, editions: ['normal', 'infinity'], ranking: REDIS_URL && REDIS_TOKEN ? (rankReady ? 'redis' : 'loading') : 'memory' }));
     return;
   }
   res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' });

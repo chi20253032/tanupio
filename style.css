@@ -190,3 +190,43 @@ html[data-edition="infinity"] .title-panel { border-color: #ffe66d; box-shadow: 
 .roster .ready { color: #7dffb0; margin-left: 6px; font-size: 12px; }
 .roster .rtt { opacity: .6; margin-left: 6px; font-size: 11px; }
 .rank-list { max-height: 200px; overflow: auto; padding-left: 28px; font-size: 13px; text-align: left; }
+
+/* ---------- 6.0 ---------- */
+.title-panel { width: min(720px, 100%); }
+.menu-h { margin: 14px 2px 6px; font-size: 12px; font-weight: 700; letter-spacing: .2em; color: var(--dim); text-align: left; border-bottom: 1px solid rgba(76,201,240,.18); padding-bottom: 4px; }
+.menu-grid button.new-btn { grid-column: 1 / -1; border-color: var(--pink); background: linear-gradient(120deg, rgba(255,92,205,.18), rgba(76,201,240,.14)); box-shadow: 0 0 22px rgba(255,92,205,.2); }
+.menu-grid .wide { grid-column: 1 / -1; }
+.tut-btn { width: 100%; border-color: var(--green); }
+.tut-btn small { margin-left: 8px; color: var(--dim); }
+.skill.ult { border-color: var(--pink); }
+.skill.ult i { background: rgba(255, 92, 205, .4); }
+.skill.ready { box-shadow: 0 0 16px var(--pink); }
+.choices .evo { border-color: var(--yellow); background: linear-gradient(120deg, rgba(255,230,109,.22), rgba(255,92,205,.14)); box-shadow: 0 0 20px rgba(255,230,109,.3); }
+.choices button:disabled { opacity: .4; }
+.choices .price { float: right; color: var(--yellow); font-weight: 700; margin-right: 8px; }
+.rogue-panel { max-height: calc(100dvh - 24px); overflow-y: auto; touch-action: pan-y; }
+.rogue-stat { display: flex; gap: 18px; justify-content: center; }
+.rogue-map { max-height: 38dvh; overflow-y: auto; margin: 6px 0 12px; border: 1px solid rgba(76,201,240,.2); border-radius: 12px; background: rgba(0,0,0,.3); touch-action: pan-y; }
+.rogue-map svg { display: block; width: min(340px, 100%); margin: 0 auto; }
+.rogue-map line { stroke: #2b3f63; stroke-width: 2; }
+.rogue-map line.on { stroke: var(--yellow); stroke-width: 3; }
+.rogue-map circle { fill: #0c1230; stroke: #42536e; stroke-width: 2; }
+.rogue-map .done circle { stroke: var(--yellow); fill: #3a3416; }
+.rogue-map .next circle { stroke: var(--pink); stroke-width: 3; }
+.rogue-map .next { cursor: pointer; }
+.rogue-map text { fill: #fff; font-size: 17px; text-anchor: middle; dominant-baseline: central; }
+.rogue-map .fl { font-size: 10px; fill: var(--dim); }
+.rogue-text { line-height: 1.7; }
+.relics { display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; margin: 12px 0; }
+.relics span { font-size: 12px; border: 1px solid rgba(255,230,109,.45); border-radius: 12px; padding: 2px 10px; color: var(--yellow); }
+.talk { place-items: end center; }
+.talk-panel { text-align: left; }
+.talk-panel b { color: var(--pink); letter-spacing: .1em; }
+.talk-panel p { min-height: 3.4em; font-size: 1.1em; line-height: 1.7; }
+.tut-box { position: fixed; top: 110px; left: 50%; transform: translateX(-50%); z-index: 8; width: min(440px, calc(100% - 24px)); background: var(--panel); border: 1px solid var(--green); border-radius: 14px; padding: 12px 16px; display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+.tut-box b { color: var(--green); } .tut-box span { flex: 1 1 200px; }
+.team0 { color: #4cc9f0; } .team1 { color: #ff6b6b; }
+.evo-list { text-align: left; font-size: 13px; color: var(--dim); padding-left: 18px; } .evo-list b { color: var(--yellow); }
+.stage-list h3 { grid-column: 1 / -1; margin: 6px 0 0; font-size: 13px; color: var(--pink); letter-spacing: .15em; text-align: left; }
+@media (max-width: 520px) { .tut-box { top: 170px; } .menu-grid { grid-template-columns: 1fr 1fr; } .menu-grid button { padding: 12px 6px; font-size: .9em; } .skills { gap: 6px; } .skill { width: 56px; height: 56px; } }
+@media (prefers-reduced-motion: reduce) { .banner.show, .story-route span.next { animation-duration: 2s; } }
