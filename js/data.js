@@ -94,7 +94,7 @@ export const ACHIEVEMENTS = [
   { id: 'boss1',    name: 'ボスハンター',      desc: 'ボスを1体倒す',                   reward: 100,  check: (r, p) => p.stats.bosses >= 1 },
   { id: 'boss25',   name: 'ボスキラー',        desc: 'ボスを累計25体倒す',              reward: 600,  check: (r, p) => p.stats.bosses >= 25 },
   { id: 'rush5',    name: 'ガントレット',      desc: 'BOSS RUSH で5体撃破',             reward: 300,  check: r => r.mode === 'boss-rush' && r.rush >= 5 },
-  { id: 'story',    name: 'NEON END',          desc: 'ストーリー全8ステージをクリア',   reward: 800,  check: (r, p) => p.story >= 8 },
+  { id: 'story',    name: 'NEON END',          desc: 'ストーリー第1章（全8ステージ）をクリア',   reward: 800,  check: (r, p) => p.story >= 8 },
   { id: 'season',   name: 'お祭り好き',        desc: '季節イベントの報酬を獲得',         reward: 200,  check: r => r.mode === 'seasonal' && r.win },
   { id: 'kills1k',  name: '千人斬り',          desc: '累計1000体を撃破',                reward: 500,  check: (r, p) => p.stats.kills >= 1000 },
   { id: 'level20',  name: 'フルチューン',      desc: '1回のプレイでレベル20に到達',      reward: 300,  check: r => r.level >= 20 },

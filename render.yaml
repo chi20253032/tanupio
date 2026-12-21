@@ -11,3 +11,8 @@ services:
         value: production
       - key: ALLOWED_ORIGIN
         value: https://chi20253032.github.io
+      # ランキングを保存する場合だけ設定（値は Render の画面で入力。ここには書かない）
+      - key: UPSTASH_REDIS_REST_URL
+        sync: false
+      - key: UPSTASH_REDIS_REST_TOKEN
+        sync: false

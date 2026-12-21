@@ -1,6 +1,6 @@
 // マッチメイキングサーバーとの WebSocket 通信
 // 4.0: 切断時は自動で再接続し、同じグループ（ルーム）の同じ枠へ復帰する
-import { INFINITY } from './data.js?v=5.6.0';
+import { INFINITY } from './data.js?v=6.0.0';
 
 function baseUrl() {
   const q = new URLSearchParams(location.search).get('server');
@@ -86,11 +86,19 @@ export class Net {
           for (const m of q) this.send(m);
           resolve();
         }
-        if (msg.type === 'resume-failed') { this.room = null; this.reconnecting = false; reject(new Error('復帰できませんでした')); }
+        if (msg.type === 'resume-failed') { this.room = null; this.token = null; this.reconnecting = false; reject(new Error('復帰できませんでした')); }
         if (msg.code && ['room-created', 'room-joined', 'matched'].includes(msg.type)) this.room = msg.code;
         this.emit(msg.type, msg);
       };
     });
+  }
+
+  // ページを開き直したあと、保存しておいた情報で同じ枠へ戻る
+  async rejoin(s) {
+    if (this.ws) this.close();
+    await new Promise(r => setTimeout(r, 10));
+    this.room = s.room; this.playerId = s.playerId; this.token = s.token;
+    return this.open(true);
   }
 
   async reconnect() {

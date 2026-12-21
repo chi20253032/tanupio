@@ -8,11 +8,11 @@
   <meta name="description" content="PC・タブレット・スマートフォン対応のネオンアクションシューター">
   <title>TANUPIO: NEON ARENA ∞ INFINITY</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 16 16%22%3E%3Cpath d=%22M14 8 3 2l2 6-2 6z%22 fill=%22%234cc9f0%22/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="../style.css?v=5.6.0">
+  <link rel="stylesheet" href="../style.css?v=6.0.0">
   <script>
     // 古いページがキャッシュから表示されたら、最新版を確認して自動で読み込み直す
     (function () {
-      var PAGE_VERSION = '5.6.0';
+      var PAGE_VERSION = '6.0.0';
       try {
         fetch('../version.json?t=' + Date.now(), { cache: 'no-store' }).then(function (r) { return r.json(); }).then(function (d) {
           if (!d || !d.version || d.version === PAGE_VERSION) return;
@@ -64,6 +64,7 @@
       <div class="skills">
         <button id="btnDash" class="skill" aria-label="ダッシュ"><i id="dashFill"></i><span>DASH</span></button>
         <button id="btnNova" class="skill" aria-label="ノヴァ"><i id="novaFill"></i><span>NOVA</span></button>
+        <button id="btnSkill" class="skill ult" aria-label="必殺技"><i id="skillFill"></i><span>SKILL</span></button>
       </div>
     </div>
   </div>
@@ -71,6 +72,7 @@
   <div id="stickR" class="stick" hidden><i></i></div>
   <div id="banner" class="banner"></div>
   <div id="hurtFlash"></div>
+  <div id="tutBox" class="tut-box" hidden><b id="tutStep"></b><span id="tutText"></span><button id="tutSkip" class="small">訓練をやめる</button></div>
 
   <!-- タイトル -->
   <section id="menu" class="screen">
@@ -79,19 +81,31 @@
       <p class="tag">ネオンの戦場で生き残れ</p>
       <div id="seasonBanner" class="season-banner" aria-live="polite"></div>
       <div id="eventCountdown" class="event-countdown" hidden></div>
+      <button id="rejoin" class="resume" hidden></button>
       <button id="resumeRun" class="resume" hidden></button>
       <div class="profile-bar"><span id="coins" class="coins">◎ 0</span><span id="loadoutInfo" class="loadout-info"></span><button id="hangarBtn" class="toggle">🚀 格納庫・ショップ</button></div>
+      <button id="tutorialBtn" class="tut-btn">🎓 はじめての方へ：1分の訓練<small>終えると ◎200</small></button>
+      <h3 class="menu-h">ひとりで</h3>
       <div class="menu-grid">
+        <button id="rogue" class="big new-btn">NEON ROGUE<small>毎回変わる迷宮・全12階・全員同じ条件</small></button>
         <button id="survival" class="big">SURVIVAL<small>無限ウェーブ・5波ごとにボス</small></button>
-        <button id="story" class="big">STORY<small>全8ステージ・専用ボス</small></button>
-        <button id="aiCoop">AI CO-OP<small>AIと協力</small></button>
-        <button id="aiVersus">AI VERSUS<small>AIと3本先取</small></button>
-        <button id="aiDemo">AI DEMO<small>AIの戦いを観戦</small></button>
-        <button id="bossRush">BOSS RUSH<small>強化ボスが連続襲来</small></button>
+        <button id="story" class="big">STORY<small>全2章・13ステージ</small></button>
+        <button id="infTower" class="inf-btn" hidden>∞ TOWER<small>登るほど強くなる専用ボス</small></button>
         <button id="infRaid" class="inf-btn" hidden>∞ INFINITE RAID<small>インフィニティ専用ボス</small></button>
-        <button id="onlineBtn">ONLINE PLAY<small>対戦・最大10人協力</small></button>
+        <button id="bossRush">BOSS RUSH<small>強化ボスが連続襲来</small></button>
         <button id="dailyBtn" class="daily-btn">DAILY CHALLENGE<small id="dailySub">毎日変わる特別ルール</small></button>
         <button id="seasonalRaid" class="season-btn">SEASONAL RAID<small id="seasonSub">年中行事イベント</small></button>
+      </div>
+      <h3 class="menu-h">AIと</h3>
+      <div class="menu-grid">
+        <button id="aiCoop">AI CO-OP<small>AIと協力</small></button>
+        <button id="aiVersus">AI VERSUS<small>AIと3本先取</small></button>
+        <button id="aiTeam">AI TEAM 3v3<small>AIとチームを組んで対戦</small></button>
+        <button id="aiDemo">AI DEMO<small>AIの戦いを観戦</small></button>
+      </div>
+      <h3 class="menu-h">みんなで</h3>
+      <div class="menu-grid">
+        <button id="onlineBtn" class="big wide">ONLINE PLAY<small>協力・対戦・チーム戦（最大10人）</small></button>
       </div>
       <div class="menu-foot">
         <span id="best"></span>
@@ -100,7 +114,7 @@
         <button id="helpBtn" class="toggle">操作方法</button>
         <button id="settingsBtn" class="toggle">⚙ 設定</button>
         <a id="editionLink" class="toggle edition-link" href="./infinity/"></a>
-        <span class="ver">v5.6.0</span>
+        <span class="ver">v6.0.0</span>
       </div>
     </div>
   </section>
@@ -170,6 +184,8 @@
             <option value="survival">サバイバル</option>
             <option value="boss-rush">BOSS RUSH</option>
             <option value="daily">デイリー</option>
+            <option value="rogue">NEON ROGUE</option>
+            <option value="inf-tower">∞ TOWER</option>
             <option value="inf-raid">∞ INFINITE RAID</option>
           </select>
           <button id="rankBtn" class="small">ランキングを見る</button>
@@ -184,9 +200,11 @@
         <div class="seg" role="radiogroup" aria-label="モード">
           <label><input type="radio" name="groupMode" value="coop" checked> 協力（全員で敵と戦う）</label>
           <label><input type="radio" name="groupMode" value="duel"> 対戦（最後の1人が勝ち・3本先取）</label>
+          <label><input type="radio" name="groupMode" value="team"> チーム戦（青 対 赤・3本先取）</label>
         </div>
         <p id="modeHint" class="status"></p>
         <div class="row">
+          <button id="teamBtn" hidden>チームを変える</button>
           <button id="readyBtn">準備完了</button>
           <button id="startRoom">ゲーム開始</button>
           <button id="leaveRoom">退出</button>
@@ -200,8 +218,31 @@
   <!-- レベルアップ -->
   <section id="levelUp" class="screen overlay" hidden>
     <div class="panel">
-      <h2>LEVEL UP</h2>
+      <h2 id="levelTitle">LEVEL UP</h2>
       <div id="choices" class="choices"></div>
+    </div>
+  </section>
+
+  <!-- NEON ROGUE（マップ・店・休憩・イベント） -->
+  <section id="rogueView" class="screen overlay" hidden>
+    <div class="panel rogue-panel">
+      <h2 id="rogueTitle">NEON ROGUE</h2>
+      <div class="rogue-stat"><span>HP <b id="rogueHp"></b></span><span class="coins"><b id="rogueGold"></b> G</span></div>
+      <p id="rogueNote" class="status"></p>
+      <div id="rogueMap" class="rogue-map"></div>
+      <p id="rogueText" class="rogue-text" hidden></p>
+      <div id="rogueChoices" class="choices"></div>
+      <div id="rogueRelics" class="relics"></div>
+      <button id="rogueQuit" class="small">中断してタイトルへ（続きから再開できます）</button>
+    </div>
+  </section>
+
+  <!-- ストーリーの会話 -->
+  <section id="talk" class="screen overlay talk" hidden>
+    <div class="panel talk-panel">
+      <b id="talkName"></b>
+      <p id="talkText"></p>
+      <div class="row"><button id="talkSkip" class="small">スキップ</button><button id="talkNext">次へ ▶</button></div>
     </div>
   </section>
 
@@ -244,6 +285,7 @@
       <div class="option"><div><b>レベルアップ無効</b><small>経験値を集めてもレベルアップ（強化選択）しない</small></div><button id="setNoLevelUp" class="switch" role="switch" aria-checked="false" aria-label="レベルアップ無効"><i></i></button></div>
       <div class="option"><div><b>自動低負荷</b><small>処理落ちが続いたら自動で低負荷モードに切り替え</small></div><button id="setAutoLow" class="switch" role="switch" aria-checked="true" aria-label="自動低負荷"><i></i></button></div>
       <div class="option"><div><b>効果音</b><small>射撃・撃破・ボス戦など</small></div><button id="setSound" class="switch" role="switch" aria-checked="true" aria-label="効果音"><i></i></button></div>
+      <div class="option"><div><b>BGM</b><small>戦況に合わせて盛り上がる音楽（効果音OFFのときは鳴りません）</small></div><button id="setBgm" class="switch" role="switch" aria-checked="true" aria-label="BGM"><i></i></button></div>
       <div class="option"><div><b>オンライン</b><small id="netLabel">未接続</small></div><span id="netDot" class="net-dot offline"></span></div>
       <button id="closeSettings">保存して戻る</button>
     </div>
@@ -258,13 +300,15 @@
         <tr><th>照準・射撃</th><td>マウス＋クリック（J キーでも射撃）・ 画面右側をドラッグ</td></tr>
         <tr><th>ダッシュ</th><td>Space / Shift / 右クリック ・ DASH ボタン（無敵時間あり）</td></tr>
         <tr><th>ノヴァ</th><td>E / Q ・ NOVA ボタン（周囲の敵弾を消し衝撃波）</td></tr>
+        <tr><th>必殺技</th><td>R / F ・ SKILL ボタン（機体ごとに違う技）</td></tr>
         <tr><th>一時停止</th><td>Esc / P</td></tr>
       </table>
-      <p>敵を倒して経験値を集めるとレベルアップ。3つの強化から1つを選べます。</p>
+      <p>敵を倒して経験値を集めるとレベルアップ。3つの強化から1つを選べます。相性のいい強化を2つそろえると、金色の「合体進化」が選べます。</p>
+      <details><summary>合体進化の一覧</summary><ul id="evoList" class="evo-list"></ul></details>
       <button class="back-overlay">閉じる</button>
     </div>
   </section>
 
-  <script type="module" src="../js/main.js?v=5.6.0"></script>
+  <script type="module" src="../js/main.js?v=6.0.0"></script>
 </body>
 </html>

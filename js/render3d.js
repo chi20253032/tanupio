@@ -1,6 +1,6 @@
 // Three.js による 3D 描画（WebGPU 対応環境では WebGPU、それ以外は WebGL2）
 // ゲームロジックは 2D のまま。ワールド座標 (x, y) を 3D の (X, Z) 平面に写す。
-import { W, H, VIEW } from './data.js?v=5.6.0';
+import { W, H, VIEW } from './data.js?v=6.0.0';
 
 // ?three=URL で読み込み元を差し替え可能（検証用）
 const THREE_URL = new URLSearchParams(location.search).get('three') || 'https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.webgpu.js';
@@ -48,7 +48,7 @@ export async function create3D(canvas, opts = {}) {
   };
   const shipGeo = new THREE.ConeGeometry(0.8, 2.2, 4); shipGeo.rotateZ(-Math.PI / 2); // +X が機首
   const pools = {
-    players: pool(shipGeo, new THREE.MeshBasicMaterial({ color: 0xffffff }), 16),
+    players: pool(shipGeo, new THREE.MeshBasicMaterial({ color: 0xffffff }), 48),
     enemies: pool(new THREE.IcosahedronGeometry(1, 0), new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.4 }), 400),
     bosses: pool(new THREE.OctahedronGeometry(1, 0), new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.2, metalness: 0.4 }), 4),
     bullets: pool(new THREE.SphereGeometry(1, 6, 4), new THREE.MeshBasicMaterial({ color: 0xffffff }), 6000),
@@ -56,6 +56,11 @@ export async function create3D(canvas, opts = {}) {
     gems: pool(new THREE.OctahedronGeometry(1, 0), new THREE.MeshBasicMaterial({ color: 0xffffff }), 600),
     parts: pool(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial({ color: 0xffffff }), 1000),
   };
+  // レーザー。インスタンス描画の半透明素材にすると溶岩とシェーダーが取り違えられて消えるため、普通のメッシュを使い回す
+  const beams = Array.from({ length: 16 }, () => {
+    const m = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.75 }));
+    m.visible = false; m.frustumCulled = false; scene.add(m); return m;
+  });
   const dummy = new THREE.Object3D();
   const color = new THREE.Color();
   const put = (m, i, x, h, y, s, rotY = 0, col) => {
@@ -84,10 +89,11 @@ export async function create3D(canvas, opts = {}) {
   // マップの障害物・危険地帯（マップが変わったら作り直す）
   const terrain = new THREE.Group(); scene.add(terrain);
   const obsMat = new THREE.MeshStandardMaterial({ color: 0x1a2250, emissive: 0x223a88, roughness: 0.5 });
+  const warnMat = new THREE.MeshBasicMaterial({ color: 0xffb35c, transparent: true, opacity: 0.95 });
   const hazMat = new THREE.MeshBasicMaterial({ color: 0xff2a6d, transparent: true, opacity: 0.25 });
-  let mapId = null;
+  let mapKey = null;
   function buildTerrain(map) {
-    mapId = map.id;
+    mapKey = map.id + map.ver;
     for (const ch of [...terrain.children]) { terrain.remove(ch); ch.geometry.dispose(); }
     for (const o of map.obstacles) {
       const m = new THREE.Mesh(new THREE.BoxGeometry(o.w, 60, o.h), obsMat);
@@ -98,6 +104,7 @@ export async function create3D(canvas, opts = {}) {
       m.rotation.x = -Math.PI / 2; m.position.set(h.x, 1, h.y); terrain.add(m);
     }
     for (const h of map.hazards) {
+      if (h.warn > 0) { const w = new THREE.Mesh(new THREE.RingGeometry(h.r - 6, h.r, 40), warnMat); w.rotation.x = -Math.PI / 2; w.position.set(h.x, 2, h.y); terrain.add(w); continue; }
       const m = new THREE.Mesh(new THREE.CircleGeometry(h.r, 40), hazMat);
       m.rotation.x = -Math.PI / 2; m.position.set(h.x, 1, h.y); terrain.add(m);
     }
@@ -105,14 +112,25 @@ export async function create3D(canvas, opts = {}) {
 
   function render(game) {
     const t = game.time;
-    if (game.map && game.map.id !== mapId) buildTerrain(game.map);
+    if (game.map && game.map.id + game.map.ver !== mapKey) buildTerrain(game.map);
     let n = 0;
     for (const p of game.players) {
       if (!p.alive) continue;
       const blink = p.inv > 0 && Math.floor(t * 20) % 2;
       put(pools.players, n++, p.x, 18, p.y, blink ? 0 : p.r * 1.1, -p.angle, p.color);
+      for (const q of game.clonePos(p)) if (n < 48) put(pools.players, n++, q.x, 18, q.y, p.r * 0.9, -p.angle, '#ffffff');
     }
-    finish(pools.players, n);
+    finish(pools.players, Math.min(n, 48));
+    // レーザー（オメガの必殺技・∞ボスのビーム）
+    n = 0;
+    const beam = (x, y, a, len, w, col) => {
+      const m = beams[n]; if (!m) return; n++;
+      m.visible = true; m.material.color.set(col);
+      m.position.set(x + Math.cos(a) * len / 2, 18, y + Math.sin(a) * len / 2); m.rotation.set(0, -a, 0); m.scale.set(len, w * 0.4, w);
+    };
+    for (const p of game.players) if (p.alive && p.skT > 0 && p.skId === 'beam') beam(p.x, p.y, p.angle, 1500, 84, p.color);
+    for (const e of game.enemies) if (e.beam) beam(e.x, e.y, e.beam.a, 4000, e.beam.warn > 0 ? 5 : 68, e.beam.warn > 0 ? '#ff2a6d' : '#ffe66d');
+    for (; n < beams.length; n++) beams[n].visible = false;
     n = 0; let b = 0;
     for (const e of game.enemies) {
       if (e.boss) { put(pools.bosses, b++, e.x, e.r, e.y, e.r, t * 0.8, e.flash > 0 ? '#ffffff' : e.color); continue; }

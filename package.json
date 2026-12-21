@@ -1,10 +1,10 @@
 {
   "name": "tanupio-neon-arena",
-  "version": "5.6.0",
+  "version": "6.0.0",
   "private": true,
   "scripts": {
     "start": "node server/matchmaking.cjs",
-    "test": "node scripts/build-infinity.cjs && node tests/version-check.cjs && node tests/season-unit.mjs && node tests/server-smoke.cjs && node tests/smoke.cjs",
+    "test": "node scripts/build-infinity.cjs && node tests/version-check.cjs && node tests/season-unit.mjs && node tests/server-smoke.cjs && node tests/smoke.cjs && node tests/v6-solo.cjs && node tests/v6-online.cjs",
     "build": "node scripts/build-infinity.cjs"
   },
   "dependencies": {
@@ -13,7 +13,7 @@
   "devDependencies": {
     "playwright": "1.56.1"
   },
-  "description": "TANUPIO NEON ARENA 5.0.0 — normal & infinity editions, uncapped upgrades, group online",
+  "description": "TANUPIO NEON ARENA — normal & infinity editions, uncapped upgrades, group online",
   "engines": {
     "node": ">=20"
   }

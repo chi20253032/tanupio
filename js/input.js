@@ -15,6 +15,7 @@ export function setupInput(game, canvas, onPause) {
     if (e.code === 'Escape' || e.code === 'KeyP') { onPause(); return; }
     if (e.code === 'Space' || e.code === 'ShiftLeft') { inp.dash = true; e.preventDefault(); }
     if (e.code === 'KeyE' || e.code === 'KeyQ') inp.nova = true;
+    if (e.code === 'KeyR' || e.code === 'KeyF') inp.skill = true;
     if (e.code === 'KeyJ' || e.code === 'KeyK') inp.firingKey = true;
     keys.add(e.code);
     updateMove();

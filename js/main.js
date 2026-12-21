@@ -1,10 +1,12 @@
 // 画面遷移・HUD・オンラインロビー
-import { Game, MODE_NAMES, SAVE_MODES } from './game.js?v=5.6.0';
+import { Game, MODE_NAMES, SAVE_MODES } from './game.js?v=6.0.0';
 import { STAGES, UPGRADES, ENEMIES, SEASONS, activeSeason, nextSeason, jstMonthDay,
-  WEAPONS, SHIPS, MAPS, ACHIEVEMENTS, PERKS, DAILY_MODS, DAILY_GOAL, SPECIALS, INFINITY, STORE_PREFIX } from './data.js?v=5.6.0';
-import { setupInput } from './input.js?v=5.6.0';
-import { sfx, isSoundOn, setSound } from './audio.js?v=5.6.0';
-import { Net, warmServer } from './net.js?v=5.6.0';
+  WEAPONS, SHIPS, MAPS, ACHIEVEMENTS, PERKS, DAILY_MODS, DAILY_GOAL, SPECIALS, INFINITY, STORE_PREFIX } from './data.js?v=6.0.0';
+import { setupInput } from './input.js?v=6.0.0';
+import { sfx, isSoundOn, setSound } from './audio.js?v=6.0.0';
+import { Net, warmServer } from './net.js?v=6.0.0';
+import { CHAPTER1, EVOLUTIONS, EVENTS, GIMMICK_BOSSES, NODE_TYPES, RELICS, ROGUE_FLOORS, SKILLS } from './content.js?v=6.0.0';
+import { tick as musicTick, isBgmOn, setBgm } from './music.js?v=6.0.0';
 
 const $ = id => document.getElementById(id);
 const TEST = new URLSearchParams(location.search).has('test');
@@ -50,22 +52,26 @@ const game = new Game(canvas, {
   onBanner: showBanner,
   onLevelUp: showLevelUp,
   onOver: showOver,
+  onRogue: renderRogue,
+  onTutorial: showTutorial,
   onAutoLow: () => { store.set('settings', game.settings); },
   onHurt: () => { const f = $('hurtFlash'); f.classList.add('on'); setTimeout(() => f.classList.remove('on'), 60); },
 });
 const tickInput = setupInput(game, canvas, togglePause);
 
 // ---------- 画面 ----------
-const screens = ['menu', 'hangar', 'storyMap', 'online', 'levelUp', 'pause', 'over', 'help', 'settings'];
+const screens = ['menu', 'hangar', 'storyMap', 'online', 'levelUp', 'pause', 'over', 'help', 'settings', 'rogueView', 'talk'];
 function show(id) {
   for (const s of screens) $(s).hidden = s !== id;
   $('hud').hidden = !!id && !['levelUp', 'pause', 'over'].includes(id);
-  if (id === 'menu') { game.stop(); renderBest(); renderResume(); }
+  $('tutBox').hidden = true; levelPick = null;
+  if (id === 'menu') { game.stop(); renderBest(); renderResume(); renderRejoin(); }
 }
 function renderBest() {
   const b = store.get('best', { score: 0, wave: 0 });
   const cleared = store.get('story', 0);
-  $('best').textContent = `BEST: WAVE ${b.wave} · ${b.score} pts ・ BOSS RUSH ${store.get('rushBest', 0)} ・ STORY ${cleared}/${STAGES.length}`;
+  $('best').textContent = `BEST: WAVE ${b.wave} · ${b.score} pts ・ BOSS RUSH ${store.get('rushBest', 0)} ・ STORY ${cleared}/${STAGES.length}${store.get('rogueBest', 0) ? ` ・ ROGUE ${store.get('rogueBest', 0)}F` : ''}${store.get('towerBest', 0) ? ` ・ ∞ TOWER ${store.get('towerBest', 0)}F` : ''}`;
+  $('tutorialBtn').hidden = !!profile.ach.tutorial;
   const got = store.get('rewards', []);
   $('rewards').textContent = got.length ? `獲得報酬: ${got.map(id => SEASONS.find(s => s.id === id)?.reward).filter(Boolean).join('・')}` : '';
   renderSeason();
@@ -140,7 +146,12 @@ $('resumeRun').onclick = () => {
   sfx('click');
 };
 setInterval(() => { if (game.running && !game.paused) saveRun(); }, 5000);
-addEventListener('pagehide', () => { saveRun(); if (net.connected) net.send({ type: 'leave' }); });
+// 試合中に閉じた・再読み込みしたときは、すぐ退出せず短い間だけ席を残す
+addEventListener('pagehide', () => {
+  saveRun();
+  if (!net.connected) return;
+  if (onlineRunning()) { saveSession(22000); net.send({ type: 'bye' }); } else net.send({ type: 'leave' });
+});
 
 function startMode(mode, opts = {}) {
   if (SAVE_MODES.has(mode)) store.set('save', null);
@@ -148,16 +159,19 @@ function startMode(mode, opts = {}) {
     // 機体・武器・マップを反映（ストーリーはステージ固有マップ、デイリーは日替わり）
     opts = { ...opts, loadout: loadout() };
     if (mode === 'daily') { opts.daily = dailyFor(); opts.map = opts.daily.map; opts.loadout = { ...opts.loadout, ship: opts.daily.ship, weapon: opts.daily.weapon }; }
+    else if (mode === 'tutorial') opts.map = 'grid';
     else if (mode !== 'story' && mode !== 'seasonal' && !opts.map) opts.map = profile.sel.map;
   }
   lastMode = mode; lastOpts = opts;
   show(null);
   game.resize();
   game.start(mode, opts);
-  $('modeName').textContent = MODE_NAMES[mode];
+  hudLast = 0; renderHud(game.hud()); // 前の試合の表示を残さない
   const lore = mode === 'story' ? STAGES[opts.stage || 0].lore : '';
   $('hudLore').textContent = lore; $('hudLore').hidden = !lore;
   sfx('click');
+  const talk = mode === 'story' && STAGES[opts.stage || 0].talk;
+  if (talk) { game.paused = true; playTalk(talk, () => { game.paused = false; }); }
 }
 
 function showBanner(text) {
@@ -166,6 +180,85 @@ function showBanner(text) {
   b.textContent = text;
   b.classList.remove('show'); void b.offsetWidth; b.classList.add('show');
 }
+
+// ---------- 6.0: 会話 ----------
+let talkEnd = null;
+function playTalk(lines, done) {
+  let i = 0;
+  const fin = () => { $('talk').hidden = true; talkEnd = null; done(); };
+  const put = () => {
+    if (i >= lines.length) { fin(); return; }
+    const [who, text] = lines[i++];
+    $('talkName').textContent = who; $('talkText').textContent = text;
+    $('talkNext').textContent = i >= lines.length ? '閉じる' : '次へ ▶';
+    sfx('gem');
+  };
+  $('talkNext').onclick = put; $('talkSkip').onclick = fin; talkEnd = fin;
+  $('talk').hidden = false;
+  put();
+  setTimeout(() => $('talkNext').focus(), 50);
+}
+const overlayOpen = () => ['levelUp', 'rogueView', 'talk'].some(id => !$(id).hidden);
+
+// ---------- 6.0: チュートリアル ----------
+function showTutorial(s) {
+  $('tutBox').hidden = !s;
+  if (s) { $('tutStep').textContent = `${s.i}/${s.n}`; $('tutText').textContent = s.text; sfx('level'); }
+}
+$('tutSkip').onclick = () => show('menu');
+
+// ---------- 6.0: NEON ROGUE の画面 ----------
+function rogueMapSvg(r) {
+  const X = c => 75 + c * 75, Y = f => 24 + (ROGUE_FLOORS - 1 - f) * 46, opts = game.rogueOptions(), cur = r.path.length;
+  let lines = '', nodes = '';
+  r.floors.forEach((row, f) => {
+    nodes += `<text class="fl" x="16" y="${Y(f)}">${f + 1}F</text>`;
+    row.forEach((n, i) => {
+      const done = r.path[f] === i, next = r.phase === 'map' && f === cur && opts.includes(i);
+      for (const j of n.next) lines += `<line class="${done && r.path[f + 1] === j ? 'on' : ''}" x1="${X(n.c)}" y1="${Y(f)}" x2="${X(r.floors[f + 1][j].c)}" y2="${Y(f + 1)}"/>`;
+      nodes += `<g class="${done ? 'done' : next ? 'next' : ''}" ${next ? `data-i="${i}"` : ''}><circle cx="${X(n.c)}" cy="${Y(f)}" r="16"/><text x="${X(n.c)}" y="${Y(f) + 1}">${NODE_TYPES[n.type].icon}</text></g>`;
+    });
+  });
+  return `<svg viewBox="0 0 300 ${ROGUE_FLOORS * 46 + 4}" role="img" aria-label="迷宮の地図">${lines}${nodes}</svg>`;
+}
+function renderRogue(r) {
+  levelPick = null;
+  $('rogueView').hidden = !r;
+  if (!r) return;
+  const p = game.local, box = $('rogueChoices'), picks = [];
+  $('rogueTitle').textContent = { map: 'NEON ROGUE', shop: '🛒 ショップ', rest: '🔥 休憩所', event: `❓ ${EVENTS[r.event].title}` }[r.phase];
+  $('rogueHp').textContent = `${Math.ceil(p.hp)}/${Math.round(p.maxHp)}`;
+  $('rogueGold').textContent = r.gold;
+  $('rogueNote').textContent = r.note || '';
+  $('rogueText').hidden = r.phase !== 'event'; $('rogueText').textContent = EVENTS[r.event].text;
+  $('rogueMap').hidden = r.phase !== 'map';
+  $('rogueRelics').innerHTML = r.relics.map(id => RELICS.find(x => x.id === id)).map(x => `<span title="${x.desc}">${x.name}：${x.desc}</span>`).join('');
+  box.innerHTML = '';
+  const add = (title, desc, fn, off = false, price = null) => {
+    const b = document.createElement('button'), n = picks.length + 1;
+    b.innerHTML = `<kbd>${n}</kbd>${price != null ? `<span class="price">${price} G</span>` : ''}<b>${title}</b><small>${desc}</small>`;
+    b.disabled = off; b.onclick = () => { sfx('click'); fn(); };
+    picks.push(() => b.click()); box.appendChild(b);
+  };
+  if (r.phase === 'map') {
+    const row = r.floors[r.path.length], side = ['左', '中央', '右'];
+    const tip = { battle: '敵を規定数倒す', elite: '強いボス1体。遺物が必ず手に入る', shop: 'ゴールドで強化・遺物・回復を買う', rest: 'HPを回復するか、強化を1つ得る', event: '何が起こるかわからない', boss: '迷宮の主' };
+    for (const i of game.rogueOptions()) add(`${NODE_TYPES[row[i].type].icon} ${NODE_TYPES[row[i].type].name}（${side[row[i].c]}）`, `${r.path.length + 1}F・${tip[row[i].type]}`, () => game.rogueChoose(i));
+    $('rogueMap').innerHTML = rogueMapSvg(r);
+    $('rogueMap').querySelectorAll('[data-i]').forEach(g => { g.onclick = () => { sfx('click'); game.rogueChoose(+g.dataset.i); }; });
+    const m = $('rogueMap'); m.scrollTop = (ROGUE_FLOORS - r.path.length) / ROGUE_FLOORS * m.scrollHeight - m.clientHeight * 0.65;
+  } else if (r.phase === 'shop') {
+    r.shop.forEach((it, i) => add(`${it.kind === 'relic' ? '◆ 遺物：' : it.kind === 'up' ? '▲ ' : '✚ '}${it.name}`, it.sold ? '売り切れ' : it.desc, () => game.rogueAct('buy', i), it.sold || r.gold < it.price, it.price));
+    add('店を出る', '次の部屋へ', () => game.rogueAct('leave'));
+  } else if (r.phase === 'rest') {
+    add('休む', 'HPを最大の50%回復', () => game.rogueAct('rest', 0));
+    add('機体を整備する', 'ランダムな強化を1つ得る', () => game.rogueAct('rest', 1));
+  } else if (r.phase === 'event') {
+    EVENTS[r.event].a.forEach((a, i) => add(a.t, '', () => game.rogueAct('event', i), (a.gold < 0 && r.gold < -a.gold) || (a.gamble && r.gold < a.gamble)));
+  }
+  levelPick = picks;
+}
+$('rogueQuit').onclick = () => { saveRun(); show('menu'); };
 
 let hudLast = 0;
 function renderHud(h) {
@@ -181,6 +274,8 @@ function renderHud(h) {
   $('level').textContent = h.level;
   $('dashFill').style.height = h.dash * 100 + '%';
   $('novaFill').style.height = h.nova * 100 + '%';
+  $('skillFill').style.height = h.skill * 100 + '%';
+  $('btnSkill').classList.toggle('ready', h.skill >= 1); $('btnSkill').title = h.skillName;
   $('bossBar').hidden = !h.boss;
   if (h.boss) { $('bossName').textContent = h.boss.name; $('bossFill').style.width = Math.max(0, h.boss.hp) * 100 + '%'; }
   $('allies').innerHTML = h.allies.slice(0, 9).map(a =>
@@ -194,18 +289,21 @@ function showLevelUp(choices, done) {
   box.innerHTML = '';
   choices.forEach((u, i) => {
     const b = document.createElement('button');
-    b.innerHTML = `<kbd>${i + 1}</kbd><b>${u.name}</b><small>${u.desc}</small>`;
+    if (u.evo) b.className = 'evo';
+    b.innerHTML = `<kbd>${i + 1}</kbd><b>${u.evo ? '★ 合体進化：' : ''}${u.name}</b><small>${u.desc}</small>`;
     b.onclick = () => { $('levelUp').hidden = true; levelPick = null; sfx('click'); done(u); };
     box.appendChild(b);
   });
   levelPick = choices.map((_, i) => () => box.children[i]?.click());
+  $('levelTitle').textContent = choices.some(u => u.evo) ? 'EVOLUTION!' : 'LEVEL UP';
   $('levelUp').hidden = false;
   setTimeout(() => box.firstElementChild?.focus(), 50);
 }
-addEventListener('keydown', e => { if (levelPick && /^Digit[1-3]$/.test(e.code)) levelPick[+e.code.slice(5) - 1]?.(); });
+addEventListener('keydown', e => { if (levelPick && /^Digit[1-9]$/.test(e.code)) levelPick[+e.code.slice(5) - 1]?.(); });
 
 function showOver(r) {
   $('levelUp').hidden = true; levelPick = null;
+  $('rogueView').hidden = true; $('tutBox').hidden = true; store.set('session', null);
   $('overTitle').textContent = r.title;
   $('overSub').textContent = r.sub;
   const online = r.mode?.startsWith('online');
@@ -213,6 +311,8 @@ function showOver(r) {
   $('retry').hidden = online && !(net.connected && game.players.length > 1 && (r.mode === 'online-duel' || game.isHost));
   $('retry').textContent = online ? '再戦' : 'もう一度';
   store.set('save', null);
+  if (r.mode === 'rogue') store.set('rogueBest', Math.max(store.get('rogueBest', 0), r.rogueFloor || 0));
+  if (r.mode === 'inf-tower') store.set('towerBest', Math.max(store.get('towerBest', 0), r.towerFloor || 0));
   if (r.mode === 'boss-rush') store.set('rushBest', Math.max(store.get('rushBest', 0), r.rush || 0));
   $('nextStage').hidden = !(r.mode === 'story' && r.win && r.stage < STAGES.length - 1);
   if (r.mode === 'survival') {
@@ -226,7 +326,11 @@ function showOver(r) {
   if (r.mode === 'story' && r.win) store.set('story', Math.max(store.get('story', 0), r.stage + 1));
   awardRun(r);
   submitRank(r);
-  setTimeout(() => show('over'), 700);
+  const gen = game.gen, end = r.mode === 'story' && r.win && STAGES[r.stage].end;
+  setTimeout(() => {
+    if (game.gen !== gen || game.running) return; // 待つ間に別のゲームを始めていたら出さない
+    if (end) playTalk(end, () => show('over')); else show('over');
+  }, 700);
 }
 
 // 報酬：コイン・累計・実績・デイリー
@@ -269,6 +373,8 @@ $('editionLink').textContent = INFINITY ? '← 通常版へ' : '∞ インフィ
 $('editionLink').href = INFINITY ? '../' : './infinity/';
 $('quickSizeRow').hidden = !INFINITY;
 $('infRaid').hidden = !INFINITY;
+$('infTower').hidden = !INFINITY;
+$('infTower').onclick = () => startMode('inf-tower');
 $('infRaid').onclick = () => startMode('inf-raid');
 
 // ---------- 格納庫 ----------
@@ -326,8 +432,9 @@ function renderHangar() {
   for (const it of items) {
     const own = profile.owned.includes(it.id), sel = profile.sel[key] === it.id;
     const extra = it.stats ? `<small>${it.stats}</small>` : '';
+    const sk = hangarTab === 'ships' ? `<small>必殺技：${SKILLS[it.id].name} — ${SKILLS[it.id].desc}</small>` : '';
     const color = it.color ? `<span style="color:${it.color}">■</span> ` : '';
-    add(`<b>${color}${it.name}</b><small>${it.desc}</small>${extra}`, (sel ? 'sel ' : '') + (own ? '' : 'locked'),
+    add(`<b>${color}${it.name}</b><small>${it.desc}</small>${extra}${sk}`, (sel ? 'sel ' : '') + (own ? '' : 'locked'),
       sel ? '使用中' : own ? '選択する' : `購入 ◎${price(it.cost)}`,
       () => {
         if (!own) { if (profile.coins < price(it.cost)) return; profile.coins -= price(it.cost); profile.owned.push(it.id); }
@@ -340,7 +447,7 @@ $('hangarBtn').onclick = () => { profile = loadProfile(); renderHangar(); show('
 $('dailyBtn').onclick = () => startMode('daily');
 
 function togglePause() {
-  if (!game.running || game.mode?.startsWith('online') || !$('levelUp').hidden) return;
+  if (!game.running || game.mode?.startsWith('online') || overlayOpen()) return;
   game.paused = !game.paused;
   $('pause').hidden = !game.paused;
 }
@@ -355,10 +462,14 @@ $('seasonalRaid').onclick = () => {
 };
 $('aiCoop').onclick = () => startMode('ai-coop');
 $('aiVersus').onclick = () => startMode('ai-versus');
+$('aiTeam').onclick = () => startMode('ai-team');
+$('rogue').onclick = () => startMode('rogue');
+$('tutorialBtn').onclick = () => startMode('tutorial');
 $('aiDemo').onclick = () => startMode('demo');
 $('bossRush').onclick = () => startMode('boss-rush');
 $('story').onclick = () => { renderStages(); show('storyMap'); sfx('click'); };
 $('onlineBtn').onclick = () => { show('online'); sfx('click'); };
+$('evoList').innerHTML = EVOLUTIONS.map(v => `<li><b>${v.name}</b>（${v.need.map(id => UPGRADES.find(u => u.id === id).name).join('＋')}）${v.desc}</li>`).join('');
 $('helpBtn').onclick = () => { $('help').hidden = false; };
 document.querySelector('.back-overlay').onclick = () => { $('help').hidden = true; };
 document.querySelectorAll('.back').forEach(b => b.onclick = () => { leaveOnline(); show('menu'); });
@@ -367,9 +478,9 @@ $('quit').onclick = () => { saveRun(); leaveOnline(); show('menu'); };
 $('toMenu').onclick = () => { leaveOnline(); show('menu'); };
 $('retry').onclick = () => {
   if (lastMode?.startsWith('online')) {
-    const roster = game.players.map(p => ({ id: p.id, name: p.name }));
-    net.game({ k: 'start', mode: lastMode, roster, rematch: true, map: lastOpts.map, host: net.playerId });
-    beginOnline(lastMode, roster, lastOpts.isHost, lastOpts.map);
+    const roster = game.players.map(p => ({ id: p.id, name: p.name, team: p.team }));
+    net.game({ k: 'start', mode: lastMode, roster, rematch: true, map: lastOpts.map, host: net.playerId, teams: !!lastOpts.teams });
+    beginOnline(lastMode, roster, true, lastOpts.map, lastOpts.teams);
     return;
   }
   startMode(lastMode, lastOpts);
@@ -378,11 +489,13 @@ $('nextStage').onclick = () => startMode('story', { stage: lastOpts.stage + 1 })
 $('btnPause').onclick = togglePause;
 $('btnDash').addEventListener('pointerdown', e => { e.preventDefault(); game.input.dash = true; });
 $('btnNova').addEventListener('pointerdown', e => { e.preventDefault(); game.input.nova = true; });
+$('btnSkill').addEventListener('pointerdown', e => { e.preventDefault(); game.input.skill = true; });
 
 const soundBtn = $('soundToggle');
 const syncSound = () => {
   soundBtn.setAttribute('aria-checked', String(isSoundOn())); soundBtn.textContent = isSoundOn() ? 'SOUND ON' : 'SOUND OFF';
   $('setSound').setAttribute('aria-checked', String(isSoundOn()));
+  $('setBgm').setAttribute('aria-checked', String(isBgmOn()));
 };
 soundBtn.onclick = () => { setSound(!isSoundOn()); syncSound(); sfx('click'); };
 syncSound();
@@ -413,7 +526,7 @@ async function apply3D() {
     status.textContent = '3Dエンジンを読み込み中…';
     try {
       c3.hidden = false;
-      const { create3D } = await import('./render3d.js?v=5.6.0');
+      const { create3D } = await import('./render3d.js?v=6.0.0');
       // WebGPU が使えない場合は WebGL2 で再試行
       game.r3d = await create3D(c3).catch(() => create3D(c3, { forceWebGL: true }));
     } catch (e) {
@@ -441,9 +554,10 @@ $('setNoLevelUp').onclick = () => { game.settings.noLevelUp = !game.settings.noL
 $('setAutoLow').onclick = () => { game.settings.autoLow = game.settings.autoLow === false; saveSettings(); };
 $('setQuality').onchange = e => { game.settings.quality = e.target.value; saveSettings(); game.resize(); };
 $('setSound').onclick = () => { setSound(!isSoundOn()); syncSound(); };
+$('setBgm').onclick = () => { setBgm(!isBgmOn()); syncSound(); };
 $('closeSettings').onclick = () => {
   $('settings').hidden = true;
-  if (settingsReturn === 'game' && $('pause').hidden && $('levelUp').hidden) game.paused = false;
+  if (settingsReturn === 'game' && $('pause').hidden && !overlayOpen()) game.paused = false;
   sfx('click');
 };
 apply3D();
@@ -454,6 +568,7 @@ function renderStages() {
   const list = $('stageList');
   list.innerHTML = '';
   STAGES.forEach((s, i) => {
+    if (i === 0 || i === CHAPTER1) { const h = document.createElement('h3'); h.textContent = i ? '第2章 NEW CORE' : '第1章 NEON END'; list.appendChild(h); }
     const b = document.createElement('button');
     b.className = i < cleared ? 'cleared' : '';
     b.disabled = !TEST && i > cleared;
@@ -461,7 +576,7 @@ function renderStages() {
     b.title = s.text;
     const lore = () => { $('stageLore').textContent = `STAGE ${i + 1} ${s.name}：${s.lore} ${s.text} BOSS: ${s.boss.name}`; };
     b.onmouseenter = lore; b.onfocus = lore;
-    b.onclick = () => { startMode('story', { stage: i }); showBanner(s.text); setTimeout(() => showBanner(`STAGE ${i + 1}: ${s.name}`), 2100); };
+    b.onclick = () => { startMode('story', { stage: i }); if (s.talk) return; showBanner(s.text); setTimeout(() => showBanner(`STAGE ${i + 1}: ${s.name}`), 2100); };
     list.appendChild(b);
   });
 }
@@ -523,12 +638,14 @@ $('refreshRooms').onclick = async () => {
 $('leaveRoom').onclick = () => { leaveOnline(); status('退出しました'); };
 $('startRoom').onclick = () => {
   if (!room?.host) return;
-  if (room.gameMode === 'duel' && room.players.length < 2) { status('対戦は2人以上で開始できます'); return; }
+  if (room.gameMode !== 'coop' && room.players.length < 2) { status('対戦は2人以上で開始できます'); return; }
+  const teams = room.gameMode === 'team';
+  if (teams && new Set(room.players.filter(p => !p.away).map(p => p.team)).size < 2) { status('青チームと赤チームの両方に1人以上必要です'); return; }
   const mode = room.gameMode === 'coop' ? 'online-coop' : 'online-duel';
-  const roster = room.players.filter(p => !p.away).map(p => ({ id: p.id, name: p.name }));
+  const roster = room.players.filter(p => !p.away).map(p => ({ id: p.id, name: p.name, team: p.team }));
   const map = profile.sel.map;
-  net.game({ k: 'start', mode, roster, map, host: net.playerId });
-  beginOnline(mode, roster, true, map);
+  net.game({ k: 'start', mode, roster, map, host: net.playerId, teams });
+  beginOnline(mode, roster, true, map, teams);
 };
 
 function renderRoom() {
@@ -536,15 +653,16 @@ function renderRoom() {
   $('roomView').hidden = !room;
   if (!room) return;
   $('roomCode').textContent = room.code;
-  $('roomMode').textContent = `${room.gameMode === 'coop' ? '協力' : '対戦'}（${room.players.length}/${room.max == null || room.max > 1e6 ? '∞' : room.max}人）`;
-  $('roster').innerHTML = room.players.map(p => `<li class="${p.away ? 'away' : ''}"><span>${escapeHtml(p.name)}${p.id === net.playerId ? '（あなた）' : ''}${p.away ? '（再接続待ち）' : ''}${p.ready ? '<span class="ready">✔準備OK</span>' : ''}${p.rtt ? `<span class="rtt">${p.rtt}ms</span>` : ''}</span><span>${p.role === 'host' ? 'HOST' : ''}</span></li>`).join('');
+  $('roomMode').textContent = `${modeLabel(room.gameMode)}（${room.players.length}/${room.max == null || room.max > 1e6 ? '∞' : room.max}人）`;
+  $('roster').innerHTML = room.players.map(p => `<li class="${p.away ? 'away' : ''}"><span class="${room.gameMode === 'team' ? 'team' + (p.team ? 1 : 0) : ''}">${room.gameMode === 'team' ? (p.team ? '[赤] ' : '[青] ') : ''}${escapeHtml(p.name)}${p.id === net.playerId ? '（あなた）' : ''}${p.away ? '（再接続待ち）' : ''}${p.ready ? '<span class="ready">✔準備OK</span>' : ''}${p.rtt ? `<span class="rtt">${p.rtt}ms</span>` : ''}</span><span>${p.role === 'host' ? 'HOST' : ''}</span></li>`).join('');
   const me = room.players.find(p => p.id === net.playerId);
   $('readyBtn').textContent = me?.ready ? '準備OKを取り消す' : '準備完了';
   $('readyBtn').hidden = !!room.playing;
+  $('teamBtn').hidden = room.gameMode !== 'team' || !!room.playing;
   for (const i of document.querySelectorAll('input[name=groupMode]')) { i.checked = i.value === room.gameMode; i.disabled = !room.host; }
   $('modeHint').textContent = room.playing ? 'ゲーム進行中：開始されると途中参加します…' : room.host ? 'モードを選んで「ゲーム開始」' : 'ホストがモードを選んで開始するのを待っています…';
   $('startRoom').hidden = !room.host;
-  $('startRoom').disabled = room.gameMode === 'duel' ? room.players.length < 2 : room.players.length < 1;
+  $('startRoom').disabled = room.players.length < (room.gameMode === 'coop' ? 1 : 2);
 }
 const setRoomFrom = m => {
   if (!room) return;
@@ -560,19 +678,22 @@ const setRoomFrom = m => {
 function welcomeLate(player) {
   if (!game.running || !game.isHost || !game.mode?.startsWith('online') || !player) return;
   game.addPlayer(player);
-  const roster = game.players.map(p => ({ id: p.id, name: p.name }));
-  net.game({ k: 'join', player, roster, mode: game.mode, map: game.map.id, host: net.playerId,
+  const roster = game.players.map(p => ({ id: p.id, name: p.name, team: p.team }));
+  net.game({ k: 'join', player: { ...player, team: roster.find(r => r.id === player.id)?.team }, roster, teams: game.teams, mode: game.mode, map: game.map.id, host: net.playerId,
     duel: game.duel ? { scores: game.duel.scores, round: game.duel.round } : null });
 }
 
 // クイックマッチなどマップ指定がないときは参加者IDから全員同じマップを決める
 const rosterMap = roster => MAPS[hash(roster.map(r => r.id).sort().join('|')) % MAPS.length].id;
-function beginOnline(mode, roster, isHost, map) {
-  startMode(mode, { roster, net, isHost, selfId: net.playerId, map: MAPS.some(m => m.id === map) ? map : rosterMap(roster), loadout: loadout() });
+const modeLabel = m => ({ coop: '協力', team: 'チーム戦' }[m] || '対戦');
+const onlineRunning = () => game.running && !!game.mode?.startsWith('online');
+function beginOnline(mode, roster, isHost, map, teams = false) {
+  startMode(mode, { teams, roster, net, isHost, selfId: net.playerId, map: MAPS.some(m => m.id === map) ? map : rosterMap(roster), loadout: loadout() });
   $('reconnect').hidden = true; $('cancelMatch').hidden = true;
 }
 
 function leaveOnline() {
+  store.set('session', null);
   if (net.connected) { net.leave(); net.close(); }
   room = null;
   setLobbyBusy(false);
@@ -605,6 +726,7 @@ net.on('queued', () => status('対戦相手を探しています…'))
   })
   .on('reconnecting', m => { status(`接続が切れました。再接続中…（${m.attempt}/${m.max}）`); if (game.running) showBanner(`再接続中… ${m.attempt}/${m.max}`); })
   .on('resumed', m => {
+    lastResumed = m;
     status('再接続しました');
     if (game.running) showBanner('再接続しました');
     // 切断中にホストが交代していたらゲストに戻る
@@ -618,7 +740,7 @@ net.on('queued', () => status('対戦相手を探しています…'))
     ul.innerHTML = m.rooms.length ? '' : '<li>公開中のルームはありません</li>';
     for (const r of m.rooms) {
       const li = document.createElement('li');
-      li.innerHTML = `<span>${escapeHtml(r.name)} · ${r.gameMode === 'coop' ? '協力' : '対戦'} ${r.players}/${r.maxPlayers == null || r.maxPlayers > 1e6 ? '∞' : r.maxPlayers}${r.playing ? ' · 進行中（途中参加可）' : ''}</span>`;
+      li.innerHTML = `<span>${escapeHtml(r.name)} · ${modeLabel(r.gameMode)} ${r.players}/${r.maxPlayers == null || r.maxPlayers > 1e6 ? '∞' : r.maxPlayers}${r.playing ? ' · 進行中（途中参加可）' : ''}</span>`;
       const b = document.createElement('button'); b.className = 'small'; b.textContent = '参加';
       b.onclick = () => { $('joinCode').value = r.code; $('joinRoom').click(); };
       li.appendChild(b); ul.appendChild(li);
@@ -632,7 +754,7 @@ net.on('queued', () => status('対戦相手を探しています…'))
       if (!d.roster.some(r => r.id === net.playerId)) return;
       $('over').hidden = true;
       if (room) room.playing = true;
-      beginOnline(d.mode, d.roster, d.host === net.playerId, d.map);
+      beginOnline(d.mode, d.roster, d.host === net.playerId, d.map, !!d.teams);
       return;
     }
     if (d.k === 'join' && d.player) {
@@ -640,9 +762,9 @@ net.on('queued', () => status('対戦相手を探しています…'))
       if (d.player.id !== net.playerId || !Array.isArray(d.roster)) return;
       // 途中参加：進行中のゲームに入る（対戦は次のラウンドから）
       $('over').hidden = true;
-      beginOnline(d.mode, d.roster, false, d.map);
+      beginOnline(d.mode, d.roster, false, d.map, !!d.teams);
       if (d.duel && game.duel) {
-        game.duel.scores = { ...d.duel.scores, [net.playerId]: 0 }; game.duel.round = d.duel.round; game.duel.pause = 0;
+        game.duel.scores = game.teams ? { ...d.duel.scores } : { ...d.duel.scores, [net.playerId]: 0 }; game.duel.round = d.duel.round; game.duel.pause = 0;
         if (game.local) { game.local.alive = false; game.local.spectator = true; }
         showBanner('途中参加：次のラウンドから出場します');
       } else showBanner('途中参加しました');
@@ -652,6 +774,52 @@ net.on('queued', () => status('対戦相手を探しています…'))
   })
   .on('ping', () => { if (!$('settings').hidden) syncSettings(); })
   .on('close', ev => { $('cancelMatch').hidden = true; if (!game.running && !$('online').hidden) { $('reconnect').hidden = false; status('接続が切断されました'); } if (game.running && game.mode?.startsWith('online')) { game.stop(); showOver({ title: 'DISCONNECTED', sub: 'サーバーとの接続が切れました', mode: 'online' }); } room = null; renderRoom(); setLobbyBusy(false); });
+
+// ---------- 6.0: 再読み込みからの復帰 ----------
+let lastResumed = null;
+function saveSession(ttl = 50000) {
+  if (!onlineRunning() || !net.room || !net.token) return;
+  store.set('session', { room: net.room, playerId: net.playerId, token: net.token, until: Date.now() + ttl, mode: game.mode, map: game.map.id, teams: game.teams, quick: !room, self: game.exportSelf() });
+}
+setInterval(() => { if (onlineRunning() && !net.reconnecting) saveSession(); }, 1000);
+function renderRejoin() {
+  const s = store.get('session', null), left = s ? Math.ceil((s.until - Date.now()) / 1000) : 0;
+  $('rejoin').hidden = !(left > 0);
+  if (left > 0) $('rejoin').textContent = `↻ さっきの試合に戻る（あと${left}秒）`;
+}
+setInterval(() => { if (!$('menu').hidden) renderRejoin(); }, 1000);
+$('rejoin').onclick = async () => {
+  const s = store.get('session', null);
+  if (!s) return;
+  $('rejoin').disabled = true; $('rejoin').textContent = '接続中…';
+  try {
+    lastResumed = null;
+    await net.rejoin(s);
+    const m = lastResumed, isHost = m.hostId === net.playerId;
+    room = s.quick ? null : { code: s.room, host: isHost, players: m.players, gameMode: m.gameMode, max: m.maxPlayers, playing: true };
+    beginOnline(s.mode, m.players.map(p => ({ id: p.id, name: p.name, team: p.team })), isHost, s.map, s.teams);
+    game.importSelf(s.self);
+    net.game({ k: 'need-sync', id: net.playerId });
+  } catch (e) {
+    store.set('session', null); net.close();
+    show('menu');
+    $('seasonBanner').textContent = '試合に戻れませんでした（終了したか、時間切れです）';
+  }
+  $('rejoin').disabled = false;
+};
+$('teamBtn').onclick = () => { const me = room?.players.find(p => p.id === net.playerId); net.send({ type: 'set-team', team: me?.team ? 0 : 1 }); };
+
+// ---------- 6.0: BGM（敵の数・ボス・HPで盛り上がる） ----------
+setInterval(() => {
+  const on = game.running && !document.hidden;
+  let v = 0;
+  if (on) {
+    const p = game.local;
+    v = game.boss || (p && p.alive && p.hp < p.maxHp * 0.3) ? 3 : game.duel || game.enemies.length > 9 ? 2 : game.enemies.length ? 1 : 0;
+    if (game.paused) v = 0;
+  }
+  musicTick(on, v);
+}, 100);
 
 // ---------- ループ ----------
 addEventListener('resize', () => game.resize());
@@ -702,6 +870,15 @@ if (TEST) {
     profile: () => JSON.parse(JSON.stringify(profile)),
     setProfile: d => { store.set('profile', d); profile = loadProfile(); renderProfile(); },
     daily: () => dailyFor(),
+    rogue: () => game.rogue && JSON.parse(JSON.stringify(game.rogue)),
+    skipTalk: () => talkEnd?.(),
+    gimmick: kind => ({ ...GIMMICK_BOSSES.find(b => b.kind === kind) }),
+    mapsClean: () => MAPS.every(m => ![...m.obstacles, ...m.hazards].some(o => o.ttl !== undefined)),
+    upgradeIds: () => UPGRADES.map(u => u.id),
+    applyUpgradeId: id => game.applyUpgradeTo(game.local, UPGRADES.find(u => u.id === id)),
+    evolutions: () => EVOLUTIONS.map(v => ({ id: v.id, need: v.need })),
+    session: () => store.get('session', null),
+    saveSession: () => saveSession(),
     hasNew3: () => ({ weapons: WEAPONS.length, ships: SHIPS.length, maps: MAPS.length, ach: ACHIEVEMENTS.length }),
   };
 }
@@ -748,14 +925,14 @@ $('copyInvite').onclick = async () => {
   if (code) { show('online'); $('joinCode').value = code.toUpperCase().slice(0, 6); setTimeout(() => $('joinRoom').click(), 0); }
 }
 // 9. ランキング
-const RANK_MODES = ['survival', 'boss-rush', 'daily', 'inf-raid'];
+const RANK_MODES = ['survival', 'boss-rush', 'daily', 'inf-raid', 'rogue', 'inf-tower'];
 function submitRank(r) {
   if (!RANK_MODES.includes(r.mode) || !(r.score > 0) || game.godMode) return;
-  const go = () => net.send({ type: 'submit-score', mode: r.mode, name: myName(), score: r.score, wave: r.wave || 0 });
+  const go = () => net.send({ type: 'submit-score', mode: r.mode, name: myName(), score: r.score, wave: r.rogueFloor || r.towerFloor || r.wave || 0 });
   if (net.ws?.readyState === 1) go(); else net.connect().then(go).catch(() => {});
 }
 $('rankBtn').onclick = async () => { try { await ensureNet(); net.send({ type: 'ranking', mode: $('rankMode').value }); } catch (e) { status(e.message); } };
 net.on('ranking', m => {
   const fmt = v => v >= 1e6 ? v.toExponential(2) : Math.round(v).toLocaleString();
-  $('rankList').innerHTML = m.list.length ? m.list.map(e => `<li>${escapeHtml(e.name)} — ${fmt(e.score)}${e.wave ? `（WAVE ${e.wave}）` : ''}</li>`).join('') : '<li>まだ記録がありません</li>';
+  $('rankList').innerHTML = m.list.length ? m.list.map(e => `<li>${escapeHtml(e.name)} — ${fmt(e.score)}${e.wave ? `（${['rogue', 'inf-tower'].includes(m.mode) ? `${e.wave}F` : `WAVE ${e.wave}`}）` : ''}</li>`).join('') : '<li>まだ記録がありません</li>';
 });
