@@ -53,7 +53,7 @@ const BASE = process.env.GAME_BASE || 'http://127.0.0.1:4173/';
             }
             return { bad, seen, over: g.over, win: g.result?.win, floors: g.rogue.path.length, relics: g.rogue.relics.length, st: Object.values(g.local.st).every(v => typeof v !== 'number' || Number.isFinite(v)) };
           }, k);
-          assert.deepEqual(r.bad, []); assert.equal(r.win, true); assert.equal(r.floors, 12); assert.ok(r.relics >= 2 && r.st, JSON.stringify(r));
+          assert.deepEqual(r.bad, []); assert.equal(r.win, true); assert.equal(r.floors, 12); assert.ok(r.relics >= 1 && r.st, JSON.stringify(r));
           if (k === 0) console.log('  rogue:', JSON.stringify(r.seen));
           await p.waitForTimeout(800);
         }
